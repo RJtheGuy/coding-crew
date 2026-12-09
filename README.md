@@ -107,8 +107,8 @@ Each run is `--yes` with the Docker sandbox. If `examples/contracts/<task>.md` e
 (a **human-approved contract**: the planner only plans the subtasks); `--model-contract` ignores it. Per task it reports
 pass rate, average rounds, average time and the most common failure (cut-off file / contract example / test bug / code bug),
 and appends one row per run to `bench/results.csv`. Configs are overrides on `team.yaml` in `bench/configs.yaml`
-(`baseline`; `repeat_penalty` = baseline + `repeat_penalty: 1.1` for python_dev, test_writer, data_engineer; neither
-changes `num_ctx`, so the model is not reloaded). Per-run folders (files, pytest output, worker prompts) are in
+(`default` = `team.yaml`, which has `repeat_penalty: 1.1` for python_dev, test_writer, data_engineer; `baseline` = the old
+default without the penalty; `coder` = an EXPERIMENT with a second model; none changes `num_ctx`). Per-run folders (files, pytest output, worker prompts) are in
 `bench/runs/`. A failed run always counts its rounds as 3 (the limit). Five runs per config is a small sample:
 differences of one or two runs are noise. `--contract FILE` does the same for a single `crew.run`.
 

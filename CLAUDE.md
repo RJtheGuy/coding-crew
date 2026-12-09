@@ -35,7 +35,7 @@ Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → hu
    sandbox). Failing example -> code owner; code passes them all -> a disagreeing test gets the feedback first.
    Tests green but an example failing is NOT approved. Contract approval (`contract_review`) is skipped only by `--yes`.
 10. `num_ctx` stays 8192 (changing it reloads the model and disturbs Taaluma/Nuru on the shared GPU).
-    `num_predict` per role is in `team.yaml`. A coder model is an option (commented out), never the default.
+    `num_predict` and `repeat_penalty` (default 1.1) per role are in `team.yaml`. A coder model is an option (commented out), never the default.
 11. Fix routing lives in `crew/triage.py`; plan limits (2-5 subtasks, real ids, no `__init__`-only
    subtask, one test subtask per package) are enforced in `crew/plan.py`, not only in the prompt.
 

@@ -16,13 +16,15 @@ limits:
 
 # wave 1 (default) = code workers, run first and in parallel.
 # wave 2 = run after wave 1, when the code exists: they see the real code + CONTRACT.md.
+# repeat_penalty 1.1 (default since the benchmark: it removed the test-writer repetition loops, 12/16 -> 0/13 cut-off calls;
+# it does not reload the model). Set it to null to turn it off.
 # num_predict = max tokens of one answer (files are never cut off silently: truncated/invalid Python is refused
 # and asked again once). num_ctx is fixed at 8192 in crew/llm.py on purpose (changing it reloads the model).
 skills:
-  python_dev:    {enabled: true,  max_workers: 3, num_predict: 4096}
-  test_writer:   {enabled: true,  max_workers: 2, wave: 2, num_predict: 4096}
+  python_dev:    {enabled: true,  max_workers: 3, num_predict: 4096, repeat_penalty: 1.1}
+  test_writer:   {enabled: true,  max_workers: 2, wave: 2, num_predict: 4096, repeat_penalty: 1.1}
   docs_writer:   {enabled: true,  max_workers: 1, wave: 2}
-  data_engineer: {enabled: true,  max_workers: 2, num_predict: 4096}
+  data_engineer: {enabled: true,  max_workers: 2, num_predict: 4096, repeat_penalty: 1.1}
   frontend_dev:  {enabled: false, max_workers: 2}
 
 sandbox:

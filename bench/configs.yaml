@@ -1,12 +1,24 @@
 # Benchmark configs: overrides merged onto team.yaml (see crew/bench.py). Run: python -m crew.bench --config <name>
 #
-# baseline        = team.yaml as it is (qwen3:8b, num_ctx 8192, num_predict 4096 for the code/test roles)
-# repeat_penalty  = baseline + repeat_penalty 1.1 for the roles that write files. Against the repetition loops
-#                   seen in test files. Does NOT reload the model (only num_ctx does), so Taaluma/Nuru are not disturbed.
-baseline: {}
+# default         = team.yaml as it is: qwen3:8b, num_ctx 8192, num_predict 4096 and repeat_penalty 1.1 for the roles
+#                   that write files. (The repeat penalty does NOT reload the model; only num_ctx would.)
+# repeat_penalty  = same as default (name kept: rows in results.csv with this name were measured before it became the default)
+# baseline        = the old default: NO repeat penalty. Reproduces the "baseline" rows of results.csv.
+# coder           = qwen2.5-coder:7b for the roles that write code and tests. EXPERIMENT ONLY: a second model SWAPS
+#                   models on the shared 10 GB GPU (Ollama unloads qwen3:8b, which Taaluma/Nuru use). After a coder
+#                   run, check `curl localhost:11434/api/ps`: qwen3:8b must be the loaded model again.
+default: {}
 
-repeat_penalty:
+repeat_penalty: {}
+
+baseline:
   skills:
-    python_dev:    {repeat_penalty: 1.1}
-    test_writer:   {repeat_penalty: 1.1}
-    data_engineer: {repeat_penalty: 1.1}
+    python_dev:    {repeat_penalty: null}
+    test_writer:   {repeat_penalty: null}
+    data_engineer: {repeat_penalty: null}
+
+coder:
+  models:
+    python_dev: qwen2.5-coder:7b
+    test_writer: qwen2.5-coder:7b
+    data_engineer: qwen2.5-coder:7b     # also writes code (the planner often picks it for csv work); see docs/LESSONS.md

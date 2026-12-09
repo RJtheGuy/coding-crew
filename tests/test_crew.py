@@ -272,7 +272,8 @@ def test_num_predict_reaches_the_ollama_client_and_num_ctx_stays_fixed(monkeypat
     monkeypatch.setenv("CREW_LLM", "ollama")
     c = cfg()
     prov = get_provider(c)
-    assert prov.options["python_dev"] == {"num_predict": 4096} and prov.options["test_writer"] == {"num_predict": 4096}
+    assert prov.options["python_dev"] == {"num_predict": 4096, "repeat_penalty": 1.1}      # the default since the benchmark
+    assert prov.options["test_writer"] == {"num_predict": 4096, "repeat_penalty": 1.1}
     assert "planner" not in prov.options and NUM_CTX == 8192
     a, b = prov._llm("python_dev"), prov._llm("planner")
     assert a.num_predict == 4096 and b.num_predict is None and a.num_ctx == b.num_ctx == 8192
@@ -742,18 +743,23 @@ def test_summary_and_comparison_table():
     assert "1/3 = 33%" in table and "cut-off file (2/2)" in table and "1/1 = 100%" in table
 
 
-def test_configs_baseline_and_repeat_penalty(monkeypatch):
+def test_configs_default_baseline_and_coder(monkeypatch):
     from crew.llm import get_provider
     monkeypatch.setenv("CREW_LLM", "ollama")
     configs = bench.load_configs()
-    assert {"baseline", "repeat_penalty"} <= set(configs)
-    base = bench.merge(cfg(), configs["baseline"])
-    rp = bench.merge(cfg(), configs["repeat_penalty"])
-    assert base == cfg() and rp["skills"]["python_dev"]["num_predict"] == 4096          # merged, not replaced
-    assert get_provider(base).options["python_dev"] == {"num_predict": 4096}
-    opts = get_provider(rp).options
-    assert opts["test_writer"] == {"num_predict": 4096, "repeat_penalty": 1.1} and "planner" not in opts
-    assert get_provider(rp)._llm("python_dev").repeat_penalty == 1.1 and get_provider(rp)._llm("python_dev").num_ctx == 8192
+    assert {"default", "repeat_penalty", "baseline", "coder"} <= set(configs)
+    default = bench.merge(cfg(), configs["default"])
+    assert default == cfg() and get_provider(default).options["test_writer"] == {"num_predict": 4096, "repeat_penalty": 1.1}
+    assert get_provider(default)._llm("python_dev").repeat_penalty == 1.1 and get_provider(default)._llm("python_dev").num_ctx == 8192
+    assert bench.merge(cfg(), configs["repeat_penalty"]) == default          # same settings, old name
+    base = bench.merge(cfg(), configs["baseline"])                          # the old default: no penalty, but still merged
+    assert base["skills"]["python_dev"]["num_predict"] == 4096
+    assert get_provider(base).options["python_dev"] == {"num_predict": 4096} and "planner" not in get_provider(base).options
+    coder = get_provider(bench.merge(cfg(), configs["coder"]))
+    assert coder._llm("python_dev").model == coder._llm("test_writer").model == "qwen2.5-coder:7b"
+    assert coder._llm("planner").model == coder._llm("reviewer").model == "qwen3:8b"   # planner/reviewer stay on qwen3
+    assert coder._llm("python_dev").num_ctx == coder._llm("planner").num_ctx == 8192   # num_ctx never differs
+    assert get_provider(default)._llm("python_dev").model == "qwen3:8b"                 # a coder model is never the default
 
 
 def test_planner_keeps_a_given_human_contract():
