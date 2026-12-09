@@ -32,6 +32,7 @@ class CrewState(TypedDict, total=False):
     files: Annotated[dict, merge_dicts]          # path -> content
     owners: Annotated[dict, merge_dicts]         # path -> worker
     contributions: Annotated[list[dict], operator.add]
+    llm_calls: Annotated[list[dict], operator.add]     # one record per worker model call: tokens, cut-off (benchmark log)
     conflicts: list[dict]
 
     # checking

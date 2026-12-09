@@ -36,7 +36,12 @@ from crew.graph import ROOT, build_graph
 from crew.triage import classify
 
 FIELDS = ["timestamp", "git", "config", "task", "run", "status", "passed", "rounds", "seconds", "failure",
-          "contract", "tests", "contract_examples", "settings", "out_dir"]
+          "contract", "tests", "contract_examples", "settings", "calls", "max_prompt_tok", "max_answer_tok",
+          "max_ctx_tok", "truncated_calls", "invalid_files", "cutoff_any", "out_dir"]
+CALL_FIELDS = ["timestamp", "config", "task", "run", "round", "worker", "skill", "wave", "fix", "retry",
+               "prompt_chars", "answer_chars", "prompt_tokens", "answer_tokens", "ctx_tokens", "num_predict",
+               "truncated", "invalid_files", "limit_hit", "tokens_estimated"]
+NUM_CTX = 8192
 CLASSES = ["cut-off file", "contract example", "test bug", "code bug", "sandbox error", "other"]
 BENCH = ROOT / "bench"
 
@@ -88,8 +93,33 @@ def git_short() -> str:
         return ""
 
 
+def limit_hit(c: dict) -> str:
+    """Which limit cut a call off: the context window (prompt + answer reached num_ctx), num_predict, or neither
+    (an invalid file without hitting a limit, e.g. a syntax error)."""
+    ctx = int(c["prompt_tokens"]) + int(c["answer_tokens"])
+    if c["truncated"]:
+        if ctx >= NUM_CTX - 16:
+            return "ctx"
+        if c.get("num_predict") and int(c["answer_tokens"]) >= int(c["num_predict"]) - 1:
+            return "num_predict"
+        return "other-length"
+    return "invalid-python" if int(c["invalid_files"]) else ""
+
+
+def call_rows(state: dict, meta: dict) -> list[dict]:
+    """One row per worker model call of a run (the context-budget log)."""
+    rows = []
+    for c in state.get("llm_calls", []):
+        rows.append({**meta, **{k: c.get(k, "") for k in ("round", "worker", "skill", "wave", "fix", "retry",
+                                                         "prompt_chars", "answer_chars", "prompt_tokens",
+                                                         "answer_tokens", "num_predict", "truncated",
+                                                         "invalid_files", "tokens_estimated")},
+                     "ctx_tokens": int(c["prompt_tokens"]) + int(c["answer_tokens"]), "limit_hit": limit_hit(c)})
+    return rows
+
+
 def run_one(task: str, n: int, config_name: str, cfg: dict, contract: str | None, out_dir: Path,
-            provider=None, sandbox=None) -> dict:
+            provider=None, sandbox=None) -> tuple[dict, list[dict]]:
     task_text = (ROOT / "examples" / "tasks" / f"{task}.md").read_text(encoding="utf-8")
     inputs = {"task": task_text, "out_dir": str(out_dir), "auto_approve": True}
     if contract:
@@ -105,23 +135,33 @@ def run_one(task: str, n: int, config_name: str, cfg: dict, contract: str | None
         status = state.get("status", "?")
     except Exception as e:      # a crash is a result too: record it, go on with the next run
         state, status, failure = {}, "crashed", f"other ({type(e).__name__}: {str(e)[:80]})"
+        out_dir = Path(out_dir)
     seconds = round(time.perf_counter() - start, 1)
     cr = state.get("contract_result") or {}
     skills = cfg.get("skills", {})
     settings = ";".join(f"{k}={skills.get('python_dev', {}).get(k)}" for k in ("num_predict", "repeat_penalty"))
-    return {"timestamp": datetime.now().isoformat(timespec="seconds"), "git": git_short(), "config": config_name,
-            "task": task, "run": n, "status": status, "passed": int(status == "approved"),
-            "rounds": state.get("round", ""), "seconds": seconds, "failure": failure,
-            "contract": "human" if contract else "model",
-            "tests": (state.get("test_result") or {}).get("summary", ""), "contract_examples": cr.get("note", ""),
-            "settings": settings, "out_dir": str(out_dir)}
+    now = datetime.now().isoformat(timespec="seconds")
+    calls = call_rows(state, {"timestamp": now, "config": config_name, "task": task, "run": n})
+    pts = [int(c["prompt_tokens"]) for c in calls]
+    ats = [int(c["answer_tokens"]) for c in calls]
+    row = {"timestamp": now, "git": git_short(), "config": config_name,
+           "task": task, "run": n, "status": status, "passed": int(status == "approved"),
+           "rounds": state.get("round", ""), "seconds": seconds, "failure": failure,
+           "contract": "human" if contract else "model",
+           "tests": (state.get("test_result") or {}).get("summary", ""), "contract_examples": cr.get("note", ""),
+           "settings": settings, "calls": len(calls), "max_prompt_tok": max(pts, default=0),
+           "max_answer_tok": max(ats, default=0), "max_ctx_tok": max((c["ctx_tokens"] for c in calls), default=0),
+           "truncated_calls": sum(bool(c["truncated"]) for c in calls),
+           "invalid_files": sum(int(c["invalid_files"]) for c in calls),
+           "cutoff_any": int(any(c["truncated"] or int(c["invalid_files"]) for c in calls)), "out_dir": str(out_dir)}
+    return row, calls
 
 
-def append_rows(path: Path, rows: list[dict]) -> None:
+def append_rows(path: Path, rows: list[dict], fields: list[str] = FIELDS) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
     with open(path, "a", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w = csv.DictWriter(f, fieldnames=fields)
         if new:
             w.writeheader()
         w.writerows(rows)
@@ -164,6 +204,31 @@ def format_summary(summ: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def format_budget(calls: list[dict]) -> str:
+    """Context budget per (task, config, role): how big are prompts and answers vs the 8192-token window,
+    and how many calls were cut off, and by which limit."""
+    if not calls:
+        return "(no call log)"
+    groups: dict[tuple, list[dict]] = {}
+    for c in calls:
+        groups.setdefault((c["task"], c["config"], c["skill"]), []).append(c)
+    head = (f"{'task':<13}{'config':<16}{'role':<14}{'calls':>5}{'prompt avg/max':>16}{'answer avg/max':>16}"
+            f"{'max p+a':>9}  {'cut off':>7}  limit hit")
+    lines = [f"CONTEXT BUDGET (tokens; window = {NUM_CTX}; p+a = prompt + answer of one call)", head, "-" * len(head)]
+    for (task, config, role), cs in sorted(groups.items()):
+        pt = [int(c["prompt_tokens"]) for c in cs]
+        at = [int(c["answer_tokens"]) for c in cs]
+        cut = [c for c in cs if str(c["truncated"]) in ("True", "1") or int(c["invalid_files"])]
+        hits = Counter(c["limit_hit"] for c in cs if c["limit_hit"])
+        lines.append(f"{task:<13}{config:<16}{role:<14}{len(cs):>5}{sum(pt) // len(pt):>9}/{max(pt):<6}"
+                     f"{sum(at) // len(at):>9}/{max(at):<6}{max(p + a for p, a in zip(pt, at)):>9}  {len(cut):>3}/{len(cs):<3}  "
+                     + (", ".join(f"{k} x{v}" for k, v in hits.most_common()) or "-"))
+    est = sum(str(c["tokens_estimated"]) in ("True", "1") for c in calls)
+    if est:
+        lines.append(f"({est} of {len(calls)} calls had no token counts from the model: estimated as chars/4)")
+    return chr(10).join(lines)
+
+
 def main(argv=None, provider=None, sandbox=None, results: Path | None = None, runs_dir: Path | None = None) -> int:
     ap = argparse.ArgumentParser(description="Benchmark the crew on example tasks")
     ap.add_argument("--tasks", help="comma list of names in examples/tasks/ (e.g. textstats,csv_cleaner)")
@@ -184,7 +249,12 @@ def main(argv=None, provider=None, sandbox=None, results: Path | None = None, ru
             rows = [r for r in rows if r["config"] in args.config.split(",")]
         if tasks:
             rows = [r for r in rows if r["task"] in tasks]
+        calls = read_rows(results_path.with_name("calls.csv"))
+        key = {(r["config"], r["task"], str(r["run"]), r["timestamp"]) for r in rows}
+        calls = [c for c in calls if (c["config"], c["task"], str(c["run"]), c["timestamp"]) in key]
         print(format_summary(summarize(rows)))
+        print()
+        print(format_budget(calls))
         return 0
 
     if not tasks or not args.config:
@@ -196,19 +266,23 @@ def main(argv=None, provider=None, sandbox=None, results: Path | None = None, ru
             ap.error(f"unknown task {t!r}; see examples/tasks/")
     cfg = merge(yaml.safe_load((ROOT / "team.yaml").read_text(encoding="utf-8")) or {}, configs[args.config])
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    rows = []
+    rows, all_calls = [], []
     for task in tasks:
         cfile = ROOT / "examples" / "contracts" / f"{task}.md"
         contract = cfile.read_text(encoding="utf-8") if cfile.exists() and not args.model_contract else None
         print(f"\n== {task}  config={args.config}  contract={'human' if contract else 'model-written'}", flush=True)
         for n in range(1, args.runs + 1):
             out_dir = Path(args.runs_dir) / args.config / task / f"{stamp}-{n}"
-            row = run_one(task, n, args.config, cfg, contract, out_dir, provider, sandbox)
+            row, calls = run_one(task, n, args.config, cfg, contract, out_dir, provider, sandbox)
             append_rows(results_path, [row])                  # saved as we go: an interrupted benchmark keeps its runs
+            append_rows(results_path.with_name("calls.csv"), calls, CALL_FIELDS)
             rows.append(row)
+            all_calls += calls
             print(f"  run {n}/{args.runs}: {'PASS' if row['passed'] else 'FAIL'}  rounds={row['rounds']}  "
-                  f"{row['seconds']}s  {row['failure'] or row['tests']}", flush=True)
+                  f"{row['seconds']}s  {row['failure'] or row['tests']}  [ctx max {row['max_ctx_tok']}, "
+                  f"cut-off calls {row['truncated_calls']}, invalid files {row['invalid_files']}]", flush=True)
     print("\n" + format_summary(summarize(rows)))
+    print("\n" + format_budget(all_calls))
     print(f"\nrows appended to {results_path}; per-run details in {args.runs_dir}")
     return 0
 

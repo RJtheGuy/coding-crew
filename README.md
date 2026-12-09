@@ -112,6 +112,11 @@ changes `num_ctx`, so the model is not reloaded). Per-run folders (files, pytest
 `bench/runs/`. A failed run always counts its rounds as 3 (the limit). Five runs per config is a small sample:
 differences of one or two runs are noise. `--contract FILE` does the same for a single `crew.run`.
 
+Every worker model call is logged to `bench/calls.csv` (prompt/answer tokens as counted by Ollama, chars, whether the
+answer was cut off and by which limit: `ctx` = prompt + answer filled the 8192 window, `num_predict`, `invalid-python`),
+and each run row carries `max_prompt_tok`, `max_ctx_tok`, `truncated_calls`, `invalid_files`, `cutoff_any`. The run and
+`--report` print a CONTEXT BUDGET table per task/config/role, to see whether the context budget is the problem.
+
 ## Models
 `team.yaml → models.default: qwen3:8b`, the same model Taaluma and Nuru use,
 so the GPU never swaps models. A coder model (`qwen2.5-coder:7b`) writes
@@ -124,7 +129,7 @@ looping) is never written: the worker is asked once more.
 ## Without Docker (development of the crew itself)
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                         # 51 tests; Docker sandbox tests run if Docker is up
+python -m pytest -q                         # 54 tests; Docker sandbox tests run if Docker is up
 CREW_LLM=scripted python -m crew.run --task examples/tasks/textstats.md --yes
 ```
 The sandbox still uses Docker. `CREW_SANDBOX=local` runs tests on your

@@ -108,6 +108,19 @@ def paths_missing_from_contract(subtasks: list[dict], contract: str) -> list[str
             if not re.search(rf"(?<![\w/.-]){re.escape(f)}(?![\w])", contract)]
 
 
+def call_record(job: dict, meta: dict, system: str, prompt: str, answer: str, broken: dict) -> dict:
+    """What one worker model call cost, for the benchmark: tokens (Ollama's real counts; chars/4 if unknown), cut-off."""
+    chars_in, chars_out = len(system) + len(prompt), len(answer)
+    pt, at = meta.get("prompt_tokens"), meta.get("answer_tokens")
+    return {"worker": job["worker"], "skill": job["skill"], "round": job["round"], "wave": job["wave"],
+            "fix": bool(job["feedback"]), "retry": bool(meta.get("retry")),
+            "prompt_chars": chars_in, "answer_chars": chars_out,
+            "prompt_tokens": pt if pt is not None else chars_in // 4,
+            "answer_tokens": at if at is not None else chars_out // 4, "tokens_estimated": pt is None,
+            "num_predict": meta.get("num_predict"), "truncated": bool(meta.get("truncated")),
+            "invalid_files": len(broken)}
+
+
 def broken_python(files: dict[str, str]) -> dict[str, str]:
     """{path: error} for .py files that do not parse (typically cut off or looping output)."""
     bad = {}
@@ -296,6 +309,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         answer = provider.text(job["skill"], system, prompt, meta=meta)
         files, broken, retried = parse_files(answer), {}, False
         broken = broken_python(files)
+        calls = [call_record(job, meta, system, prompt, answer, broken)]
         if broken or meta.get("truncated"):
             # cut off, or a repetition loop: ask once more, shorter, instead of writing a broken file
             why = "; ".join(f"{p}: {e}" for p, e in broken.items()) or "the answer hit the token limit"
@@ -308,6 +322,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
             answer = provider.text(job["skill"], system, retry_prompt, meta=meta)
             files = parse_files(answer)
             broken = broken_python(files)
+            calls.append(call_record(job, meta, system, retry_prompt, answer, broken))
         files = {p: c for p, c in files.items() if p not in broken}      # never write a file that does not parse
         if job.get("out_dir"):
             dump_worker(job["out_dir"], job["round"], job["worker"], system + "\n\n----\n\n" + prompt, answer)
@@ -322,7 +337,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                 + f" (prompt {len(system) + len(prompt)} chars)")
         return {"files": ok, "owners": {p: job["worker"] for p in ok},
                 "contributions": [{"worker": job["worker"], "round": job["round"], "path": p} for p in ok],
-                "note": note}
+                "llm_calls": calls, "note": note}
 
     # ---------------------------------------------------------- integrate --
     def integrate(state):

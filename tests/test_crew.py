@@ -813,3 +813,47 @@ def test_human_contracts_exist_and_are_runnable_doctests():
     for task in ("textstats", "csv_cleaner"):
         text = (ROOT / "examples" / "contracts" / f"{task}.md").read_text(encoding="utf-8")
         assert extract_examples(text).count(">>>") >= 8 and "## Package layout" in text and len(text) < 5500
+
+
+# ---- benchmark: context-budget log --------------------------------------------------
+def test_limit_hit_attributes_the_cut_off_to_the_right_limit():
+    base = {"prompt_tokens": 3000, "answer_tokens": 900, "truncated": False, "invalid_files": 0, "num_predict": 4096}
+    assert bench.limit_hit(base) == ""
+    assert bench.limit_hit({**base, "prompt_tokens": 6500, "answer_tokens": 1692, "truncated": True}) == "ctx"          # window full
+    assert bench.limit_hit({**base, "answer_tokens": 4096, "truncated": True}) == "num_predict"                         # loop hit the cap
+    assert bench.limit_hit({**base, "invalid_files": 1}) == "invalid-python"
+    assert bench.limit_hit({**base, "answer_tokens": 500, "truncated": True}) == "other-length"
+
+
+def test_bench_logs_tokens_and_cutoffs_per_call(tmp_path, capsys):
+    class Squeezed(ScriptedProvider):       # reports token counts; the test writer's first answer fills the window
+        def text(self, role, system, prompt, meta=None):
+            out = super().text(role, system, prompt, meta)
+            if meta is not None:
+                first_tests = role == "test_writer" and not meta.get("retry") and not meta.get("fix")
+                meta.update(prompt_tokens=6600 if first_tests else 2500, answer_tokens=1592 if first_tests else 700,
+                            truncated=first_tests, num_predict=4096)
+            return out
+    res = tmp_path / "results.csv"
+    bench.main(["--tasks", "textstats", "--runs", "1", "--config", "baseline"], provider=Squeezed(), sandbox=sandbox(),
+               results=res, runs_dir=tmp_path / "runs")
+    row = bench.read_rows(res)[0]
+    assert row["cutoff_any"] == "1" and row["truncated_calls"] == "1" and int(row["max_ctx_tok"]) == 6600 + 1592
+    assert int(row["max_prompt_tok"]) == 6600 and int(row["calls"]) >= 5
+    calls = bench.read_rows(tmp_path / "calls.csv")
+    cut = [c for c in calls if c["limit_hit"]]
+    assert [(c["skill"], c["limit_hit"]) for c in cut] == [("test_writer", "ctx")]
+    assert {"worker", "round", "prompt_tokens", "answer_tokens", "ctx_tokens", "tokens_estimated"} <= set(calls[0])
+    out = capsys.readouterr().out
+    assert "CONTEXT BUDGET" in out and "test_writer" in out and "ctx x1" in out and "cut-off calls 1" in out
+    bench.main(["--report"], results=res)
+    assert "CONTEXT BUDGET" in capsys.readouterr().out
+
+
+def test_without_model_token_counts_they_are_estimated_and_flagged(tmp_path, capsys):
+    res = tmp_path / "r.csv"
+    bench.main(["--tasks", "textstats", "--runs", "1", "--config", "baseline"], provider=ScriptedProvider(),
+               sandbox=sandbox(), results=res, runs_dir=tmp_path / "runs")
+    calls = bench.read_rows(tmp_path / "calls.csv")
+    assert calls and all(c["tokens_estimated"] == "True" for c in calls) and int(calls[0]["prompt_tokens"]) > 0
+    assert "estimated as chars/4" in capsys.readouterr().out

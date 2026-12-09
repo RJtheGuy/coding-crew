@@ -40,7 +40,11 @@ class OllamaProvider(Provider):
     def text(self, role, system, prompt, meta=None):
         msg = self._llm(role).invoke([("system", system), ("human", prompt)])
         if meta is not None:      # the worker reads this: an answer cut off by the token limit is not a finished file
-            meta["truncated"] = (getattr(msg, "response_metadata", {}) or {}).get("done_reason") == "length"
+            rm = getattr(msg, "response_metadata", {}) or {}
+            meta["truncated"] = rm.get("done_reason") == "length"
+            meta["prompt_tokens"] = rm.get("prompt_eval_count")      # real token counts from Ollama (benchmark log)
+            meta["answer_tokens"] = rm.get("eval_count")
+            meta["num_predict"] = self.options.get(role, {}).get("num_predict")
         return re.sub(r"<think>.*?</think>", "", msg.content, flags=re.S).strip()
 
     def json(self, role, schema, system, prompt, meta=None):
