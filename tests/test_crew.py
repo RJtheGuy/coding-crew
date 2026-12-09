@@ -715,6 +715,10 @@ def test_failure_classes():
     assert bench.failure_class(bstate()) == "code bug"                                   # assertion about the code
     assert bench.failure_class(bstate(test_result={"passed": False, "summary": "1 failed", "output": TEST_ERR_OUT})) == "test bug"
     assert bench.failure_class(bstate(test_result={"passed": False, "summary": "no tests found", "output": ""})) == "test bug"
+    early_cut = [{"agent": "worker", "note": "test_writer#1: wrote nothing, INVALID PYTHON dropped ['tests/t.py']"},
+                 {"agent": "fix", "note": ""}, {"agent": "worker", "note": "python_dev#1: wrote ['a.py']"}]
+    assert bench.failure_class(bstate(trace=early_cut, test_result={"passed": False, "summary": "no tests found",
+                                                                    "output": ""})) == "cut-off file"      # cause is older than the last round
     assert bench.failure_class(bstate(contract_result={"ran": True, "ok": False, "failed": [{"src": "x"}]})) == "contract example"
     assert bench.failure_class(bstate(test_result={"passed": False, "infra_error": True, "output": "", "summary": ""})) == "sandbox error"
     cut = [{"agent": "worker", "note": "test_writer#1: wrote nothing, INVALID PYTHON dropped ['tests/t.py']"}]

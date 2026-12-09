@@ -77,7 +77,11 @@ def failure_class(state: dict) -> str:
     if cr.get("ran") and cr.get("failed"):
         return "contract example"
     if tr.get("summary") == "no tests found":
-        return "test bug"
+        # no test file exists: if a worker's file was dropped as cut-off in ANY round (fix rounds only involve the
+        # owners with feedback, so the cause may be older), that is the failure; otherwise the test writer produced none
+        dropped = any(t["agent"] == "worker" and ("INVALID PYTHON" in t.get("note", "") or "still truncated" in t.get("note", ""))
+                      for t in state.get("trace", []))
+        return "cut-off file" if dropped else "test bug"
     issues = arbitrate(classify(tr.get("output", ""), state.get("files") or {}, state.get("contract", "")), cr)
     if not issues:
         return "other"
