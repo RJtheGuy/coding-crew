@@ -58,5 +58,7 @@ def get_provider(cfg: dict) -> Provider:
         if s and s.get("model"):
             models[name] = s["model"]
         if s and s.get("num_predict"):                  # max tokens of ONE answer for this role
-            options[name] = {"num_predict": int(s["num_predict"])}
+            options.setdefault(name, {})["num_predict"] = int(s["num_predict"])
+        if s and s.get("repeat_penalty"):               # against repetition loops (no model reload, unlike num_ctx)
+            options.setdefault(name, {})["repeat_penalty"] = float(s["repeat_penalty"])
     return OllamaProvider(models, os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"), options)

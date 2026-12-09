@@ -36,8 +36,10 @@ def char_count(text: str) -> int:
 
 
 def top_words(text: str, n: int = 3) -> list[tuple[str, int]]:
-    words = re.findall(r"[a-z']+", text.lower())
-    return Counter(words).most_common(n)
+    if n < 0:
+        raise ValueError("n must be >= 0")
+    counts = Counter(text.lower().split())
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
 '''
 
 CONTRACT = """# CONTRACT: textstats
@@ -76,6 +78,7 @@ ANSWERS = {
     ("cli", False): '''### textstats/cli.py
 ```python
 import argparse
+import sys
 
 from textstats.core import char_count, top_words, word_count
 
@@ -84,11 +87,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Text statistics")
     ap.add_argument("path")
     args = ap.parse_args(argv)
-    with open(args.path, encoding="utf-8") as f:
-        text = f.read()
+    try:
+        with open(args.path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        print(f"error: cannot read {args.path}", file=sys.stderr)
+        return 2
     print(f"words: {word_count(text)}")
     print(f"chars: {char_count(text)}")
-    print("top: " + ", ".join(f"{w}={c}" for w, c in top_words(text)))
+    print("top: " + (", ".join(f"{w}={c}" for w, c in top_words(text)) or "-"))
     return 0
 ```''',
     ("tests", False): '''### tests/test_core.py

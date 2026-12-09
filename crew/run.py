@@ -114,6 +114,7 @@ def main(argv=None):
                     help=f"stop before a node and wait for Enter (step-through). Nodes: {', '.join(NODE_NAMES)}")
     ap.add_argument("--show-state", action="store_true", help="print the shared state at every pause and at the approval question")
     ap.add_argument("--repo", metavar="PATH", help="start from an existing project's files; the result and a diff go to output/, never in place")
+    ap.add_argument("--contract", metavar="FILE", help="use this human-written CONTRACT.md; the planner only plans the subtasks")
     ap.add_argument("--out", metavar="DIR", default=str(ROOT / "output"), help="folder for run results (default: output/)")
     args = ap.parse_args(argv)
     cfg = load_cfg(args.config)
@@ -147,6 +148,8 @@ def main(argv=None):
               "max_concurrency": int(limits.get("max_parallel", 2)),   # how many workers at once
               "recursion_limit": 100}
     inputs = {"task": task, "out_dir": str(out_dir), "auto_approve": args.yes}
+    if args.contract:
+        inputs["contract"] = Path(args.contract).read_text(encoding="utf-8")
     if args.repo:
         base, skipped = load_repo(args.repo)
         inputs.update(files=base, base_files=dict(base), repo=str(Path(args.repo).resolve()))

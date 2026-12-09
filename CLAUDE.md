@@ -10,6 +10,7 @@ Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → hu
 - Demo without a model: `CREW_LLM=scripted python -m crew.run --task examples/tasks/textstats.md --yes`
 - In Docker: `docker compose run --rm crew --check`
 - Graph drawing: `python -m crew.run --mermaid` (after changing wiring)
+- Benchmark: `python -m crew.bench --tasks textstats,csv_cleaner --runs 5 --config baseline` (`--report` compares configs)
 - Step-through: `--pause-before tester fix --show-state`; existing project: `--repo PATH`
 - Look at a bad run in `output/<run>/rounds/r<N>/` (files, full `pytest_output.txt`, worker prompts/answers, `result.md`)
 
@@ -37,6 +38,12 @@ Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → hu
     `num_predict` per role is in `team.yaml`. A coder model is an option (commented out), never the default.
 11. Fix routing lives in `crew/triage.py`; plan limits (2-5 subtasks, real ids, no `__init__`-only
    subtask, one test subtask per package) are enforced in `crew/plan.py`, not only in the prompt.
+
+## Benchmark rules
+- `examples/contracts/<task>.md` are HUMAN-APPROVED contracts: the owner approves their wording and examples.
+  Never edit one without the owner's approval; re-verify any change by running its examples against a reference
+  implementation in the sandbox. Change configs only in `bench/configs.yaml`, never `num_ctx` (rule 10).
+- Do not mix benchmark rows from different contracts or models in one comparison (`contract` / `git` columns say which).
 
 ## Adding a role
 1. `skills/<name>.md` with frontmatter (name, kind: worker, description) and instructions.

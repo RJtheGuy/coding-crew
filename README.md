@@ -97,6 +97,21 @@ are the ground truth when tests and code disagree: a failing example goes to the
 green, the run is not approved); if the code passes them all, a test that disagrees about a covered function gets
 the feedback first. Read them when you approve: a wrong example makes the team fix the wrong thing.
 
+## Benchmark: compare configs
+```bash
+python -m crew.bench --tasks textstats,csv_cleaner --runs 5 --config baseline
+python -m crew.bench --tasks textstats,csv_cleaner --runs 5 --config repeat_penalty
+python -m crew.bench --report                      # compare everything in bench/results.csv
+```
+Each run is `--yes` with the Docker sandbox. If `examples/contracts/<task>.md` exists it replaces the planner's contract
+(a **human-approved contract**: the planner only plans the subtasks); `--model-contract` ignores it. Per task it reports
+pass rate, average rounds, average time and the most common failure (cut-off file / contract example / test bug / code bug),
+and appends one row per run to `bench/results.csv`. Configs are overrides on `team.yaml` in `bench/configs.yaml`
+(`baseline`; `repeat_penalty` = baseline + `repeat_penalty: 1.1` for python_dev, test_writer, data_engineer; neither
+changes `num_ctx`, so the model is not reloaded). Per-run folders (files, pytest output, worker prompts) are in
+`bench/runs/`. A failed run always counts its rounds as 3 (the limit). Five runs per config is a small sample:
+differences of one or two runs are noise. `--contract FILE` does the same for a single `crew.run`.
+
 ## Models
 `team.yaml → models.default: qwen3:8b`, the same model Taaluma and Nuru use,
 so the GPU never swaps models. A coder model (`qwen2.5-coder:7b`) writes
@@ -109,7 +124,7 @@ looping) is never written: the worker is asked once more.
 ## Without Docker (development of the crew itself)
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                         # 43 tests; Docker sandbox tests run if Docker is up
+python -m pytest -q                         # 51 tests; Docker sandbox tests run if Docker is up
 CREW_LLM=scripted python -m crew.run --task examples/tasks/textstats.md --yes
 ```
 The sandbox still uses Docker. `CREW_SANDBOX=local` runs tests on your
@@ -124,6 +139,7 @@ crew/graph.py        the graph
 crew/nodes.py        planner, staff, worker, wave2, integrate, tester, reviewer, decide, fix, approval, report
 crew/plan.py         plan limits enforced in code (2-5 subtasks, real ids, no __init__-only, one test subtask per package)
 crew/contract_check.py runs the contract's >>> examples in the sandbox; arbitrates tests vs code
+crew/bench.py         benchmark: N runs per task per config, pass rate, rounds, time, failure classes -> bench/results.csv
 crew/triage.py       reads pytest output, decides code owner vs test owner
 crew/export.py       everything written to output/<run>/ (project, failed_project, rounds, diff)
 crew/repo.py         --repo: read an existing project safely

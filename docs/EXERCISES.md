@@ -27,3 +27,6 @@
 15. Run the scripted demo without `--yes`, edit `output/<run>/CONTRACT.md` at the prompt (change an example), and
     watch which side gets the feedback in `rounds/r1/result.md`.
 16. Why is a wrong contract example worse than a wrong test? (`crew/contract_check.py`)
+17. Run the benchmark for `textstats` with the scripted provider (`CREW_LLM=scripted`). Why does every run need 2 rounds?
+    (Look at `contract_examples` in `bench/results.csv` and at `rounds/r1/contract_check.txt`.)
+18. Add a config to `bench/configs.yaml` (e.g. `max_parallel: 1`) and compare it to `baseline` with `--report`.

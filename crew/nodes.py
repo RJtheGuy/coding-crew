@@ -140,9 +140,11 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                     f"files to change or new files):\n{tree_summary(base)}\n") if base else ""
         system = skills["planner"].prompt + "\n\n" + rules
 
-        # 1. contract first: every worker and the reviewer build on it
-        contract = ""
-        for attempt in range(2):
+        # 1. contract first: every worker and the reviewer build on it.
+        #    A contract given in the input (--contract, the benchmark) is a human-approved one: the planner keeps it.
+        contract = (state.get("contract") or "").strip()
+        given = bool(contract)
+        for attempt in range(0 if given else 2):
             raw = provider.text("planner", system + "\n\n" + CONTRACT_FORMAT,
                                 f"Task:\n{state['task']}{existing}\n\nWrite CONTRACT.md now.",
                                 meta={"kind": "contract", "attempt": attempt})
@@ -151,7 +153,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                 break
         if not contract:
             raise ValueError("the planner wrote no CONTRACT.md")        # RetryPolicy tries the node once more
-        weak = len(contract) < MIN_CONTRACT
+        weak = len(contract) < MIN_CONTRACT and not given
 
         # 2. the plan, built on the contract; repaired in code (see plan.py)
         subtasks, notes, hint = [], [], ""
@@ -174,7 +176,8 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         if missing:
             notes.append(f"files not in the contract: {missing}")
         return {"contract": contract, "subtasks": subtasks, "round": 1, "status": "building",
-                "note": f"contract {len(contract)} chars{' (WEAK)' if weak else ''}; {len(subtasks)} subtasks: "
+                "note": f"contract {len(contract)} chars{' (given, human-approved)' if given else ''}{' (WEAK)' if weak else ''}; "
+                        f"{len(subtasks)} subtasks: "
                         + ", ".join(f"{s['id']}({s['skill']})" for s in subtasks)
                         + (f"; fixed: {'; '.join(notes)}" if notes else "")}
 

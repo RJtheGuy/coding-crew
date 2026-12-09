@@ -22,6 +22,7 @@ from crew.sandbox import DockerSandbox, LocalSandbox
 from crew.scripted import PLAN, ScriptedProvider
 from crew.skills import enabled_workers, load_skills
 from crew.triage import Issue, classify, route
+from pathlib import Path
 
 
 def docker_image():
@@ -697,3 +698,118 @@ def test_no_examples_in_the_contract_changes_nothing(tmp_path):
     app, config = run_team(tmp_path, provider=NoExamples())
     s = app.get_state(config).values
     assert s["contract_result"]["ran"] is False and s["status"] == "approved" and s["round"] == 2
+
+
+# ---- benchmark ---------------------------------------------------------------------
+from crew import bench
+
+
+def bstate(**kw):
+    base = {"status": "failed", "round": 3, "trace": [], "files": FILES, "contract": CONTRACT,
+            "test_result": {"passed": False, "summary": "1 failed", "output": ASSERT_OUT}}
+    return {**base, **kw}
+
+
+def test_failure_classes():
+    assert bench.failure_class(bstate(status="approved")) == ""
+    assert bench.failure_class(bstate()) == "code bug"                                   # assertion about the code
+    assert bench.failure_class(bstate(test_result={"passed": False, "summary": "1 failed", "output": TEST_ERR_OUT})) == "test bug"
+    assert bench.failure_class(bstate(test_result={"passed": False, "summary": "no tests found", "output": ""})) == "test bug"
+    assert bench.failure_class(bstate(contract_result={"ran": True, "ok": False, "failed": [{"src": "x"}]})) == "contract example"
+    assert bench.failure_class(bstate(test_result={"passed": False, "infra_error": True, "output": "", "summary": ""})) == "sandbox error"
+    cut = [{"agent": "worker", "note": "test_writer#1: wrote nothing, INVALID PYTHON dropped ['tests/t.py']"}]
+    assert bench.failure_class(bstate(trace=cut)) == "cut-off file"                       # beats everything else
+    old = cut + [{"agent": "fix", "note": ""}, {"agent": "worker", "note": "python_dev#1: wrote ['a.py']"}]
+    assert bench.failure_class(bstate(trace=old)) == "code bug"                           # a cut-off in an EARLIER round does not count
+    ok = {"ran": True, "ok": True, "names": ["word_count"]}                              # code passes the contract: the test is wrong
+    assert bench.failure_class(bstate(contract_result=ok)) == "test bug"
+    assert bench.failure_class(bstate(test_result={"passed": True, "summary": "ok", "output": ""})) == "other"
+
+
+def test_summary_and_comparison_table():
+    rows = [{"task": "t", "config": "a", "passed": "0", "rounds": "3", "seconds": "10", "failure": "cut-off file"},
+            {"task": "t", "config": "a", "passed": "0", "rounds": "3", "seconds": "20", "failure": "cut-off file"},
+            {"task": "t", "config": "a", "passed": "1", "rounds": "2", "seconds": "30", "failure": ""},
+            {"task": "t", "config": "b", "passed": "1", "rounds": "1", "seconds": "5", "failure": ""}]
+    a, b = bench.summarize(rows)
+    assert (a["config"], a["passed"], a["runs"], a["avg_rounds"], a["avg_seconds"]) == ("a", 1, 3, 8 / 3, 20)
+    assert a["top_failure"] == "cut-off file (2/2)" and b["top_failure"] == "-"
+    table = bench.format_summary([a, b])
+    assert "1/3 = 33%" in table and "cut-off file (2/2)" in table and "1/1 = 100%" in table
+
+
+def test_configs_baseline_and_repeat_penalty(monkeypatch):
+    from crew.llm import get_provider
+    monkeypatch.setenv("CREW_LLM", "ollama")
+    configs = bench.load_configs()
+    assert {"baseline", "repeat_penalty"} <= set(configs)
+    base = bench.merge(cfg(), configs["baseline"])
+    rp = bench.merge(cfg(), configs["repeat_penalty"])
+    assert base == cfg() and rp["skills"]["python_dev"]["num_predict"] == 4096          # merged, not replaced
+    assert get_provider(base).options["python_dev"] == {"num_predict": 4096}
+    opts = get_provider(rp).options
+    assert opts["test_writer"] == {"num_predict": 4096, "repeat_penalty": 1.1} and "planner" not in opts
+    assert get_provider(rp)._llm("python_dev").repeat_penalty == 1.1 and get_provider(rp)._llm("python_dev").num_ctx == 8192
+
+
+def test_planner_keeps_a_given_human_contract():
+    given = (ROOT / "examples" / "contracts" / "textstats.md").read_text(encoding="utf-8")
+    prov = ScriptedProvider()
+    skills = load_skills(ROOT / "skills")
+    nodes = make_nodes(cfg(), prov, skills, enabled_workers(skills, cfg()), LocalSandbox(), "")
+    out = nodes["planner"]({"task": "textstats", "contract": given})
+    assert out["contract"] == given.strip() and "human-approved" in out["note"]
+    assert not [p for p in prov.prompts if p["meta"].get("kind") == "contract"]         # the planner wrote none
+
+
+def test_bench_runs_with_the_human_contract_and_writes_results(tmp_path, capsys):
+    res = tmp_path / "results.csv"
+    assert bench.main(["--tasks", "textstats", "--runs", "2", "--config", "baseline"], provider=ScriptedProvider(),
+                      sandbox=sandbox(), results=res, runs_dir=tmp_path / "runs") == 0
+    rows = bench.read_rows(res)
+    assert [r["passed"] for r in rows] == ["1", "1"] and {r["contract"] for r in rows} == {"human"}
+    assert {r["rounds"] for r in rows} == {"2"} and {r["failure"] for r in rows} == {""}   # round 1: contract example failed
+    assert rows[0]["config"] == "baseline" and rows[0]["task"] == "textstats" and float(rows[0]["seconds"]) >= 0
+    out = capsys.readouterr().out
+    assert "2/2 = 100%" in out and "run 1/2: PASS" in out
+    assert (Path(rows[0]["out_dir"]) / "rounds" / "r1" / "pytest_output.txt").exists()
+    # a second config appends to the same file; --report compares them
+    bench.main(["--tasks", "textstats", "--runs", "1", "--config", "repeat_penalty"], provider=ScriptedProvider(),
+               sandbox=sandbox(), results=res, runs_dir=tmp_path / "runs")
+    capsys.readouterr()
+    bench.main(["--report"], results=res)
+    table = capsys.readouterr().out
+    assert "baseline" in table and "repeat_penalty" in table and "2/2 = 100%" in table and "1/1 = 100%" in table
+    bench.main(["--report", "--config", "repeat_penalty"], results=res)
+    assert "baseline" not in capsys.readouterr().out
+
+
+def test_bench_reports_the_most_common_failure(tmp_path, capsys):
+    from crew.scripted import ANSWERS
+
+    class NeverFixes(ScriptedProvider):      # the code owner keeps the bug: every run fails on the contract example
+        def text(self, role, system, prompt, meta=None):
+            if role == "python_dev" and (meta or {}).get("fix"):
+                return ANSWERS[("core", False)]
+            return super().text(role, system, prompt, meta)
+    res = tmp_path / "r.csv"
+    bench.main(["--tasks", "textstats", "--runs", "2", "--config", "baseline"], provider=NeverFixes(), sandbox=sandbox(),
+               results=res, runs_dir=tmp_path / "runs")
+    rows = bench.read_rows(res)
+    assert [r["passed"] for r in rows] == ["0", "0"] and {r["failure"] for r in rows} == {"contract example"}
+    assert {r["rounds"] for r in rows} == {"3"} and "contract example (2/2)" in capsys.readouterr().out
+
+
+def test_bench_rejects_unknown_config_and_task(tmp_path):
+    with pytest.raises(SystemExit):
+        bench.main(["--tasks", "textstats", "--config", "nope"], results=tmp_path / "r.csv")
+    with pytest.raises(SystemExit):
+        bench.main(["--tasks", "nope", "--config", "baseline"], results=tmp_path / "r.csv")
+    with pytest.raises(SystemExit):
+        bench.main(["--tasks", "textstats"], results=tmp_path / "r.csv")                 # --config is required
+
+
+def test_human_contracts_exist_and_are_runnable_doctests():
+    for task in ("textstats", "csv_cleaner"):
+        text = (ROOT / "examples" / "contracts" / f"{task}.md").read_text(encoding="utf-8")
+        assert extract_examples(text).count(">>>") >= 8 and "## Package layout" in text and len(text) < 5500

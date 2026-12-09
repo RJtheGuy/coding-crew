@@ -1,0 +1,12 @@
+# Benchmark configs: overrides merged onto team.yaml (see crew/bench.py). Run: python -m crew.bench --config <name>
+#
+# baseline        = team.yaml as it is (qwen3:8b, num_ctx 8192, num_predict 4096 for the code/test roles)
+# repeat_penalty  = baseline + repeat_penalty 1.1 for the roles that write files. Against the repetition loops
+#                   seen in test files. Does NOT reload the model (only num_ctx does), so Taaluma/Nuru are not disturbed.
+baseline: {}
+
+repeat_penalty:
+  skills:
+    python_dev:    {repeat_penalty: 1.1}
+    test_writer:   {repeat_penalty: 1.1}
+    data_engineer: {repeat_penalty: 1.1}
