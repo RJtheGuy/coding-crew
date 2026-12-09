@@ -14,6 +14,7 @@ broken tests → test owner), and **you approve** before anything leaves the san
 task → planner (CONTRACT.md + plan) → YOU approve / edit / reject the contract  (--yes skips)
      → staff → wave 1: [python_dev#1 · python_dev#2]    (parallel, build to the contract)
      → contract_check: the contract's >>> examples run in the sandbox against the code (no model)
+       (examples fail → the code owners fix the code BEFORE wave 2, once per round: `limits.early_contract_fix`)
      → wave 2: [test_writer#1 · docs_writer#1]          (see the real code)
      → integrate → tests in Docker sandbox → reviewer → decide
           decide: all green → you approve → export (project/ + CONTRACT.md)

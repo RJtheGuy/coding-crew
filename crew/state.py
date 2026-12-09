@@ -36,6 +36,8 @@ class CrewState(TypedDict, total=False):
     conflicts: list[dict]
 
     # checking
+    early_fix: dict            # worker -> failing contract examples, fixed BEFORE wave 2
+    early_done: int            # the round in which the early fix already ran (at most one per round)
     contract_result: dict      # {ran, ok, tries, failed, broken, note}: CONTRACT.md >>> examples run on the code
     test_result: dict          # {passed, exit_code, summary, output}
     review: dict               # {approved, issues: [{path, issue, worker}]}

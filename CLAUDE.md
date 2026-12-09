@@ -33,7 +33,7 @@ Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → hu
    Test writers may change a test only if it contradicts CONTRACT.md or the error is in the test itself.
 9. The contract's `>>>` examples are executable ground truth (`crew/contract_check.py`, code, no model, run in the
    sandbox). Failing example -> code owner; code passes them all -> a disagreeing test gets the feedback first.
-   Tests green but an example failing is NOT approved. Contract approval (`contract_review`) is skipped only by `--yes`.
+   A failing example is also fixed before wave 2 starts (`early_fix`, once per round). Tests green but an example failing is NOT approved. Contract approval (`contract_review`) is skipped only by `--yes`.
 10. `num_ctx` stays 8192 (changing it reloads the model and disturbs Taaluma/Nuru on the shared GPU).
     `num_predict` and `repeat_penalty` (default 1.1) per role are in `team.yaml`. A coder model is an option (commented out), never the default.
 11. Fix routing lives in `crew/triage.py`; plan limits (2-5 subtasks, real ids, no `__init__`-only

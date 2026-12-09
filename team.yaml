@@ -10,6 +10,7 @@ models:
   # test_writer: qwen2.5-coder:7b
 
 limits:
+  early_contract_fix: true  # contract examples fail after the code wave -> fix the code before the test writers start (once per round)
   max_rounds: 3             # build + up to 2 fix rounds
   max_parallel: 2           # workers running at the same time (Ollama serves one model at a time)
   max_workers_per_skill: 2

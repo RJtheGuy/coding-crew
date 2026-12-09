@@ -21,6 +21,7 @@ Exact graph: `docs/graph.mmd` (`python -m crew.run --mermaid`).
 | Step | Kind | What it does |
 |---|---|---|
 | contract_review | person | `interrupt()`: you approve, edit or reject CONTRACT.md + plan before any worker starts (`--yes` skips) |
+| early_fix | code | A failing contract example sends its text to the code owners to fix the code right away, before wave 2, so tests are written against repaired code (once per round, `limits.early_contract_fix`) |
 | contract_check | code | Runs the contract's `>>>` examples in the sandbox after the code wave (no model); result is ground truth |
 | planner | model | 1) writes `CONTRACT.md`, 2) splits the task into 2-5 subtasks; `plan.py` repairs the plan in code |
 | staff | code | Workers per skill = min(subtasks, max_workers); skips roles that are OFF; sorts them into waves |

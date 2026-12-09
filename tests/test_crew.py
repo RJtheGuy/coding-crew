@@ -38,6 +38,7 @@ def docker_image():
 
 def cfg(**limits):
     c = yaml.safe_load((ROOT / "team.yaml").read_text())
+    c["limits"]["early_contract_fix"] = False      # most tests exercise fix routing: the bug must survive into round 2
     c["limits"].update(limits)
     return c
 
@@ -547,10 +548,11 @@ def test_cli_pause_and_show_state(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CREW_SANDBOX", "local")
     answers = iter(["", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
-    crew_run.main(["--task", "textstats", "--yes", "--pause-before", "tester", "--show-state", "--out", str(tmp_path)])
+    crew_run.main(["--task", "textstats", "--yes", "--pause-before", "wave2", "tester", "--show-state",
+                   "--out", str(tmp_path)])
     out = capsys.readouterr().out
-    assert out.count("paused before: tester") == 2 and "stopped; nothing was exported" in out
-    assert "textstats/core.py" in out and "python_dev#1" in out and "contract:" in out
+    assert "paused before: wave2" in out and "paused before: tester" in out and "stopped; nothing was exported" in out
+    assert "textstats/core.py" in out and "python_dev#1" in out and "contract:" in out and "contract examples:" in out
     with pytest.raises(SystemExit):
         crew_run.main(["--task", "x", "--pause-before", "nope"])
 
@@ -778,7 +780,7 @@ def test_bench_runs_with_the_human_contract_and_writes_results(tmp_path, capsys)
                       sandbox=sandbox(), results=res, runs_dir=tmp_path / "runs") == 0
     rows = bench.read_rows(res)
     assert [r["passed"] for r in rows] == ["1", "1"] and {r["contract"] for r in rows} == {"human"}
-    assert {r["rounds"] for r in rows} == {"2"} and {r["failure"] for r in rows} == {""}   # round 1: contract example failed
+    assert {r["rounds"] for r in rows} == {"1"} and {r["failure"] for r in rows} == {""}   # fixed by the early fix, before wave 2
     assert rows[0]["config"] == "baseline" and rows[0]["task"] == "textstats" and float(rows[0]["seconds"]) >= 0
     out = capsys.readouterr().out
     assert "2/2 = 100%" in out and "run 1/2: PASS" in out
@@ -908,3 +910,41 @@ def test_planner_adds_the_init_file_the_model_left_out():
     out = nodes["planner"]({"task": "textstats", "contract": given})
     assert "textstats/__init__.py" in [f for s in out["subtasks"] for f in s["files"]]
     assert "added contract file textstats/__init__.py" in out["note"]
+
+
+# ---- early contract fix (option 3) ----------------------------------------------------
+def test_failing_contract_examples_are_fixed_before_the_test_writers_start(tmp_path):
+    prov = ScriptedProvider()
+    app, config = run_team(tmp_path, provider=prov, early_contract_fix=True)
+    s = app.get_state(config).values
+    agents = [t["agent"] for t in s["trace"]]
+    assert agents[:15] == ["planner", "contract_review", "staff", "worker", "worker", "integrate", "contract_check",
+                           "early_fix", "worker", "integrate", "contract_check", "wave2", "worker", "worker", "integrate"]
+    assert s["status"] == "approved" and s["round"] == 1                       # no fix round was needed at all
+    early = next(p for p in prov.prompts if p["meta"].get("fix"))              # the FIRST fix prompt...
+    assert early["role"] == "python_dev" and "ground truth" in early["prompt"] and 'word_count("hello   world ")' in early["prompt"]
+    assert "expected: 2" in early["prompt"] and "got: 4" in early["prompt"]    # ...carries the failing example text
+    tw = next(p for p in prov.prompts if p["role"] == "test_writer")
+    assert "len(text.split())" in tw["prompt"] and 'split(" ")' not in tw["prompt"]     # tests see the REPAIRED code
+    assert [r["contract"] for r in s["rounds_log"]] == ["4/4 contract examples pass"]
+
+
+def test_early_fix_runs_at_most_once_per_round(tmp_path):
+    from crew.scripted import ANSWERS
+
+    class NeverFixes(ScriptedProvider):
+        def text(self, role, system, prompt, meta=None):
+            if role == "python_dev" and (meta or {}).get("fix"):
+                return ANSWERS[("core", False)]
+            return super().text(role, system, prompt, meta)
+    app, config = run_team(tmp_path, provider=NeverFixes(), early_contract_fix=True)
+    s = app.get_state(config).values
+    agents = [t["agent"] for t in s["trace"]]
+    assert s["status"] == "failed" and s["round"] == 3
+    assert agents.count("early_fix") == 3 and agents.count("contract_check") == 6          # one early fix per round, then on
+    assert agents.count("wave2") == 2          # round 1, and round 3 when "same tests fail again" also asks the test owner
+
+
+def test_early_fix_can_be_switched_off(tmp_path):
+    app, config = run_team(tmp_path)                       # the helper pins early_contract_fix: false
+    assert "early_fix" not in [t["agent"] for t in app.get_state(config).values["trace"]]

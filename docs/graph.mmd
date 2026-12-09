@@ -8,6 +8,7 @@ graph TD;
 	contract_review(contract_review)
 	staff(staff)
 	contract_check(contract_check)
+	early_fix(early_fix)
 	wave2(wave2)
 	integrate(integrate)
 	tester(tester)
@@ -21,6 +22,7 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> planner;
 	approval --> report;
+	contract_check -.-> early_fix;
 	contract_check -.-> tester;
 	contract_check -.-> wave2;
 	contract_review -.-> report;
@@ -28,6 +30,9 @@ graph TD;
 	decide -.-> approval;
 	decide -.-> fix;
 	decide -.-> report;
+	early_fix -.-> tester;
+	early_fix -.-> wave2;
+	early_fix -.-> worker;
 	fix -.-> tester;
 	fix -.-> worker;
 	integrate -.-> contract_check;

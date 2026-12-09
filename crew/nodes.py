@@ -2,6 +2,7 @@
 
 planner   model   writes CONTRACT.md first, then splits the task into 2-5 subtasks (checked in code)
 contract_check code     runs the contract's >>> examples in the sandbox after the code wave: ground truth
+early_fix code    examples fail -> the code owners fix the code before wave 2 starts (once per round; limits.early_contract_fix)
 contract_review person  interrupt(): you approve / edit / reject CONTRACT.md + plan before any worker starts (--yes skips)
 staff     code    builds the team: 1..N workers per skill, by workload and limits; sorts them into waves
 worker    model   one per team member, in PARALLEL (Send); writes only its files
@@ -263,7 +264,29 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         return "contract_check" if state.get("wave") == 1 else "tester"     # code just changed: check the contract
 
     def after_check(state):
+        cr = state.get("contract_result") or {}
+        if (limits.get("early_contract_fix", True) and cr.get("ran") and cr.get("failed")
+                and state.get("early_done") != state["round"]):          # at most ONE early fix per round
+            return "early_fix"
         return "wave2" if pending(state, 2) else "tester"
+
+    def early_fix(state):
+        """The code wave fails the contract's examples: the code owners fix it NOW, with the failing examples in
+        their prompt, before the test writers start (tests written against wrong code only add noise)."""
+        cr = state["contract_result"]
+        owners = {**planned_owners(state), **(state.get("owners") or {})}
+        fb, _ = route(contract_issues(cr, state.get("files") or {}), owners, state["team"])
+        wave1 = {m["worker"] for m in state["team"] if m["wave"] == 1}
+        fb = {w: t for w, t in fb.items() if w in wave1}
+        return {"early_fix": fb, "early_done": state["round"], "wave": 1,
+                "note": f"{len(cr['failed'])} contract example(s) fail: {sorted(fb)} fix the code BEFORE wave 2"}
+
+    def fan_out_early(state):
+        fb = state.get("early_fix") or {}
+        members = [m for m in state["team"] if m["worker"] in fb]
+        if not members:
+            return "wave2" if pending(state, 2) else "tester"
+        return [Send("worker", _job(state, m, fb[m["worker"]])) for m in members]
 
     def contract_check(state):
         """The contract's examples as executable checks, run in the sandbox against the code wave (no model)."""
@@ -532,6 +555,6 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                 "note": f"wrote {path.name}" + (f" and {failed_export.name}/" if failed_export else "")}
 
     return dict(planner=planner, contract_review=contract_review, staff=staff, fan_out=fan_out, after_integrate=after_integrate, after_check=after_check,
-                contract_check=contract_check, wave2=wave2,
+                contract_check=contract_check, early_fix=early_fix, fan_out_early=fan_out_early, wave2=wave2,
                 worker=worker, integrate=integrate, tester=tester, reviewer=reviewer, decide=decide,
                 fix=fix, approval=approval, report=report)
