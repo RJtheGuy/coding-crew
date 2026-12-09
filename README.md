@@ -158,3 +158,7 @@ docker-compose*.yml  how to run both
 CLAUDE.md, AGENTS.md rules for coding agents working ON this repo
 docs/                how it works, exercises
 ```
+
+## Status
+
+Parked. What worked and what a local 8B model cannot do: [docs/LESSONS.md](docs/LESSONS.md); current state: [STATUS.md](STATUS.md).
