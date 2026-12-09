@@ -35,6 +35,7 @@ class CrewState(TypedDict, total=False):
     conflicts: list[dict]
 
     # checking
+    contract_result: dict      # {ran, ok, tries, failed, broken, note}: CONTRACT.md >>> examples run on the code
     test_result: dict          # {passed, exit_code, summary, output}
     review: dict               # {approved, issues: [{path, issue, worker}]}
     feedback: dict             # worker -> what to fix next round

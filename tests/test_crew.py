@@ -13,6 +13,7 @@ from langgraph.types import Command
 
 from crew import run as crew_run
 from crew.files import parse_files, safe_path
+from crew.contract_check import arbitrate, extract_examples, parse_run, run_checks
 from crew.graph import ROOT, build_graph
 from crew.nodes import PlanOut, make_nodes
 from crew.plan import normalize_plan
@@ -134,8 +135,8 @@ def test_waves_contract_and_debug_output(tmp_path):
     assert wave2 and all("def word_count" in p["prompt"] and "def char_count" in p["prompt"] for p in wave2)
     wave1 = [p for p in seen if p["role"] == "python_dev" and not p["meta"]["fix"]]
     assert wave1 and all("def word_count" not in p["prompt"] for p in wave1)
-    assert [t["agent"] for t in s["trace"]][:9] == ["planner", "contract_review", "staff", "worker", "worker",
-                                                     "integrate", "wave2", "worker", "worker"]
+    assert [t["agent"] for t in s["trace"]][:10] == ["planner", "contract_review", "staff", "worker", "worker",
+                                                      "integrate", "contract_check", "wave2", "worker", "worker"]
     # 5. debugging output for every round
     r1, r2 = tmp_path / "rounds" / "r1", tmp_path / "rounds" / "r2"
     assert "1 failed" in (r1 / "pytest_output.txt").read_text(encoding="utf-8")
@@ -592,3 +593,104 @@ def test_repo_run_writes_result_and_diff_to_output_never_in_place(tmp_path):
     assert "--- a/README.md" in diff and "+++ b/README.md" in diff and "-# old readme" in diff
     assert "--- /dev/null" in diff and "+++ b/textstats/core.py" in diff
     assert "a/notes.txt" not in diff and "b/notes.txt" not in diff and ".env" not in diff   # unchanged files: no diff
+
+
+# ---- contract_checker (code, not a model) -----------------------------------------
+NL = chr(10)
+EX_CONTRACT = NL.join(["# C", "## Examples", "```python", ">>> from textstats import word_count, top_words",
+                       '>>> word_count("a  b")', "2", ">>> top_words('b a b', 1)", '[("b", 2)]', "```", "- prose", ""])
+
+
+def test_extract_examples_takes_only_the_doctest_blocks():
+    ex = extract_examples(EX_CONTRACT)
+    assert ex.startswith(">>> from textstats import") and "prose" not in ex and "```" not in ex
+    assert extract_examples("# no examples here") == ""
+
+
+def test_contract_examples_run_in_the_sandbox_and_compare_literals():
+    from crew.scripted import ANSWERS
+    from crew.files import parse_files
+    good = {**parse_files(ANSWERS[("core", False)].replace('len(text.strip().split(" ")) if text.strip() else 0', "len(text.split())"))}
+    bad = parse_files(ANSWERS[("core", False)])
+    box = sandbox()
+    res, _, _ = run_checks(EX_CONTRACT, good, box)
+    assert res["ran"] and res["ok"] and res["tries"] == 3 and "3/3" in res["note"]     # [("b", 2)] == [('b', 2)]
+    res, _, _ = run_checks(EX_CONTRACT, bad, box)
+    assert res["ok"] is False and res["failed"][0]["src"] == 'word_count("a  b")' and res["failed"][0]["got"] == "3"
+    res, _, _ = run_checks("# nothing", good, box)
+    assert res["ran"] is False and "no >>> examples" in res["note"]
+
+
+def test_broken_examples_are_not_ground_truth():
+    out = "CONTRACT_JSON " + '{"tries": 2, "failures": [{"line": 2, "src": "x", "kind": "exception", "exc": "NameError", "msg": "x"}]}'
+    res = parse_run(out)
+    assert res["ok"] is True and res["broken"] and res["failed"] == [] and "ignored" in res["note"]
+    assert parse_run("Traceback: boom")["ran"] is False
+
+
+def test_arbitrate_only_flips_assertions_about_covered_functions():
+    from crew.triage import Issue
+    a = Issue("code", "t1", "assert word_count(x) == 3", "assertion failed: the code does not do what the test expects",
+              ["m.py"], ["tests/t.py"])
+    b = Issue("code", "t2", "assert other(x) == 3", "assertion failed: the code does not do what the test expects",
+              ["m.py"], ["tests/t.py"])
+    c = Issue("code", "t3", "KeyError in word_count()", "KeyError raised in m.py", ["m.py"], ["tests/t.py"])
+    ok = {"ran": True, "ok": True, "names": ["word_count"]}
+    out = arbitrate([a, b, c], ok)
+    assert [i.kind for i in out] == ["test", "code", "code"] and out[0].header == "test_arbitrated"
+    assert [i.kind for i in arbitrate([a], {"ran": True, "ok": False, "names": ["word_count"]})] == ["code"]
+    assert [i.kind for i in arbitrate([a], {"ran": False, "ok": None})] == ["code"]
+
+
+def test_contract_failure_beats_green_tests_and_goes_to_the_code_owner(tmp_path):
+    from crew.scripted import ANSWERS
+
+    class WeakTests(ScriptedProvider):      # tests that pass on the buggy code: only the contract notices
+        def text(self, role, system, prompt, meta=None):
+            if role == "test_writer":
+                return NL.join(["### tests/test_core.py", "```python", "from textstats.core import word_count", "",
+                                "def test_simple():", '    assert word_count("a b") == 2', "```"])
+            return super().text(role, system, prompt, meta)
+    prov = WeakTests()
+    app, config = run_team(tmp_path, provider=prov)
+    s = app.get_state(config).values
+    assert "passed" in s["rounds_log"][0]["tests"] and s["rounds_log"][0]["passed"]            # tests were green...
+    assert s["rounds_log"][0]["sent_to"] == ["python_dev#1"] and s["status"] == "approved"     # ...the contract was not
+    fix = next(p for p in prov.prompts if p["meta"].get("fix"))
+    assert fix["role"] == "python_dev" and "ground truth" in fix["prompt"] and 'word_count("hello   world ")' in fix["prompt"]
+    assert "3/4 contract examples pass" in (tmp_path / "rounds" / "r1" / "result.md").read_text(encoding="utf-8")
+    assert (tmp_path / "rounds" / "r1" / "contract_check.txt").exists()
+
+
+def test_a_test_that_contradicts_passing_contract_examples_gets_the_feedback(tmp_path):
+    from crew.scripted import ANSWERS
+    good_core = ANSWERS[("core", False)].replace('len(text.strip().split(" ")) if text.strip() else 0', "len(text.split())")
+    wrong_tests = ANSWERS[("tests", False)].replace('assert word_count("hello world") == 2', 'assert word_count("hello world") == 3')
+
+    class Arbitrated(ScriptedProvider):
+        def text(self, role, system, prompt, meta=None):
+            meta = meta or {}
+            if role == "python_dev" and "core" in meta.get("subtasks", []) and not meta.get("fix"):
+                return good_core + NL + NL + super().text(role, system, prompt, {**meta, "subtasks": ["cli"]})
+            if role == "test_writer":
+                self.prompts.append({"role": role, "meta": meta, "system": system, "prompt": prompt})
+                return ANSWERS[("tests", False)] if meta.get("fix") else wrong_tests
+            return super().text(role, system, prompt, meta)
+    prov = Arbitrated()
+    app, config = run_team(tmp_path, provider=prov)
+    s = app.get_state(config).values
+    assert s["rounds_log"][0]["contract"].startswith("4/4")                 # the code satisfies every example
+    assert s["rounds_log"][0]["sent_to"] == ["test_writer#1"]               # so the TEST gets the feedback, first
+    fixes = [p for p in prov.prompts if p["meta"].get("fix")]
+    assert [p["role"] for p in fixes] == ["test_writer"] and "ground truth" in fixes[0]["prompt"]
+    assert s["status"] == "approved" and s["round"] == 2
+
+
+def test_no_examples_in_the_contract_changes_nothing(tmp_path):
+    class NoExamples(ScriptedProvider):
+        def text(self, role, system, prompt, meta=None):
+            out = super().text(role, system, prompt, meta)
+            return out.split("```python")[0] if role == "planner" else out
+    app, config = run_team(tmp_path, provider=NoExamples())
+    s = app.get_state(config).values
+    assert s["contract_result"]["ran"] is False and s["status"] == "approved" and s["round"] == 2

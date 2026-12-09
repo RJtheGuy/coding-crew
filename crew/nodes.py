@@ -1,6 +1,7 @@
 """The team's steps. Each function is one node of the graph (see graph.py).
 
 planner   model   writes CONTRACT.md first, then splits the task into 2-5 subtasks (checked in code)
+contract_check code     runs the contract's >>> examples in the sandbox after the code wave: ground truth
 contract_review person  interrupt(): you approve / edit / reject CONTRACT.md + plan before any worker starts (--yes skips)
 staff     code    builds the team: 1..N workers per skill, by workload and limits; sorts them into waves
 worker    model   one per team member, in PARALLEL (Send); writes only its files
@@ -20,6 +21,7 @@ from pathlib import Path
 from langgraph.types import Command, Send, interrupt
 from pydantic import BaseModel, Field
 
+from crew.contract_check import arbitrate, contract_issues, run_checks
 from crew.export import (dump_round_files, dump_worker, round_dir, unified_diff, with_pytest_ini, write_file,
                          write_tree)
 from crew.files import parse_files, safe_path, snapshot
@@ -44,7 +46,13 @@ Sections, in this order:
 ## Public API       every public function/class: exact signature with type hints, return type, the errors it
                     raises and when (exact exception class)
 ## CLI              the exact command line, arguments, files written, exit codes
-## Examples         exactly 2 short examples: input -> output
+## Examples         exactly 2 examples as DOCTESTS in a ```python block: `>>>` lines that import from the package
+                    by name and call the public API, each followed by the exact expected output. They are run
+                    as executable checks against the code, so they must be correct and use only names from
+                    "Public API". Example:
+                    >>> from pkg.mod import add
+                    >>> add(1, 2)
+                    3
 Use the exact names and paths the code and the tests must use. No text outside the document."""
 
 FAILED_README = """THIS IS A FAILED RUN: NOT APPROVED.
@@ -232,7 +240,23 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         return [Send("worker", _job(state, m, fb.get(m["worker"], "") if state["round"] > 1 else "")) for m in members]
 
     def after_integrate(state):
-        return "wave2" if state.get("wave") == 1 and pending(state, 2) else "tester"
+        return "contract_check" if state.get("wave") == 1 else "tester"     # code just changed: check the contract
+
+    def after_check(state):
+        return "wave2" if pending(state, 2) else "tester"
+
+    def contract_check(state):
+        """The contract's examples as executable checks, run in the sandbox against the code wave (no model)."""
+        try:
+            result, examples, raw = run_checks(state.get("contract", ""), state.get("files") or {}, sandbox)
+        except Exception as e:      # sandbox down: the tester will report it as the infra error it is
+            result = {"ran": False, "ok": None, "tries": 0, "failed": [], "broken": [],
+                      "note": f"contract check could not run: {e}"}
+            examples = raw = ""
+        if state.get("out_dir") and examples:
+            write_file(round_dir(state["out_dir"], state["round"]), "contract_check.txt",
+                       examples + chr(10) + "# ---- output ----" + chr(10) + raw)
+        return {"contract_result": result, "note": result["note"]}
 
     def wave2(state):
         names = [m["worker"] for m in pending(state, 2)]
@@ -364,12 +388,15 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         return {f: by_sub[s["id"]] for s in state["subtasks"] if s["id"] in by_sub for f in s["files"]}
 
     def failing_now(state) -> list[Issue]:
-        tr = state["test_result"]
-        if tr["passed"]:
-            return []
-        issues = classify(tr["output"], state.get("files") or {}, state.get("contract", ""))
-        # output we cannot read (timeout, crash): ask the code owners
-        return issues or [Issue("code", "pytest", tr["output"][-1500:], "could not read the failures")]
+        """Failing contract examples first (ground truth), then the test failures, arbitrated by the contract."""
+        tr, cr = state["test_result"], state.get("contract_result") or {}
+        issues = []
+        if not tr["passed"]:
+            issues = classify(tr["output"], state.get("files") or {}, state.get("contract", ""))
+            # output we cannot read (timeout, crash): ask the code owners
+            issues = issues or [Issue("code", "pytest", tr["output"][-1500:], "could not read the failures")]
+        issues = arbitrate(issues, cr)
+        return contract_issues(cr, state.get("files") or {}) + issues
 
     def feedback_for(state, issues) -> tuple[dict, list[str]]:
         owners = {**planned_owners(state), **(state.get("owners") or {})}
@@ -394,7 +421,9 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         tr, rnd = state["test_result"], state["round"]
         fb, log = {}, []
         issues = failing_now(state)
-        if tr["passed"] and state["review"]["approved"]:
+        cr = state.get("contract_result") or {}
+        contract_bad = bool(cr.get("ran") and cr.get("failed"))      # the code contradicts a contract example
+        if tr["passed"] and state["review"]["approved"] and not contract_bad:
             goto, update, why = "approval", {}, "all green -> approval"
         elif tr.get("infra_error"):
             goto, update = "report", {"status": "failed"}
@@ -409,14 +438,15 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
             _dump_result(state, why, fb, log)
         update.update({"note": why, "rounds_log": [{"round": rnd, "tests": tr["summary"], "passed": tr["passed"],
                                                     "review_issues": len(state["review"].get("issues", [])),
-                                                    "failing": sorted(i.title for i in issues),
+                                                    "failing": sorted(i.title for i in issues), "contract": cr.get("note", "-"),
                                                     "sent_to": sorted(fb)}]})
         return Command(goto=goto, update=update)
 
     def _dump_result(state, why, fb, log):
         rnd, tr, rv = state["round"], state["test_result"], state["review"]
         wrote = [f"- {c['path']} ({c['worker']})" for c in state.get("contributions", []) if c["round"] == rnd]
-        parts = [f"# Round {rnd}\n\n**Tests:** {tr['summary']} ({tr.get('where', '')})  \n**Decision:** {why}\n",
+        parts = [f"# Round {rnd}\n\n**Tests:** {tr['summary']} ({tr.get('where', '')})  \n"
+                 f"**Contract examples:** {(state.get('contract_result') or {}).get('note', '-')}  \n**Decision:** {why}\n",
                  "## Written this round\n\n" + ("\n".join(wrote) or "- nothing"),
                  "## Review issues\n\n" + ("\n".join(f"- {i['path']}: {i['issue']}" for i in rv.get("issues", []))
                                            or "- none"),
@@ -460,7 +490,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                          for m in state.get("team", []))
         subs = "\n".join(f"| {s['id']} | {s['skill']} | {s['title']} | {', '.join(s['files'])} |"
                          for s in state.get("subtasks", []))
-        rounds = "\n".join(f"| r{r['round']} | {r['tests']} | {r['review_issues']} | {', '.join(r['sent_to']) or '-'} |"
+        rounds = "\n".join(f"| r{r['round']} | {r['tests']} | {r.get('contract', '-')} | {r['review_issues']} | {', '.join(r['sent_to']) or '-'} |"
                            for r in state.get("rounds_log", []))
         issues = "\n".join(f"- {i['path']}: {i['issue']} ({i['worker']})" for i in rv.get("issues", [])) or "- none"
         text = (f"# Crew report\n\n**Task:** {state['task']}\n\n**Status:** {state.get('status')}  \n"
@@ -471,7 +501,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                 f"## Contract\n\n{state.get('contract') or '(none)'}\n\n"
                 f"## Subtasks\n\n| Id | Skill | Title | Files |\n| --- | --- | --- | --- |\n{subs}\n\n"
                 f"## Team\n\n| Worker | Wave | Subtasks |\n| --- | --- | --- |\n{team}\n\n"
-                f"## Rounds\n\n| Round | Tests | Review issues | Feedback sent to |\n| --- | --- | --- | --- |\n{rounds}\n\n"
+                f"## Rounds\n\n| Round | Tests | Contract examples | Review issues | Feedback sent to |\n| --- | --- | --- | --- | --- |\n{rounds}\n\n"
                 f"Skipped (skill off): {state.get('skipped') or 'none'}  \nConflicts: {state.get('conflicts') or 'none'}\n\n"
                 f"## Review issues\n\n{issues}\n\n## Trace\n\n```\n{format_trace(state.get('trace', []))}\n```\n")
         path = out / "CREW_REPORT.md"
@@ -479,6 +509,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         return {"report_path": str(path), "failed_export": str(failed_export) if failed_export else None,
                 "note": f"wrote {path.name}" + (f" and {failed_export.name}/" if failed_export else "")}
 
-    return dict(planner=planner, contract_review=contract_review, staff=staff, fan_out=fan_out, after_integrate=after_integrate, wave2=wave2,
+    return dict(planner=planner, contract_review=contract_review, staff=staff, fan_out=fan_out, after_integrate=after_integrate, after_check=after_check,
+                contract_check=contract_check, wave2=wave2,
                 worker=worker, integrate=integrate, tester=tester, reviewer=reviewer, decide=decide,
                 fix=fix, approval=approval, report=report)

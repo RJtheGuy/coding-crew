@@ -11,8 +11,9 @@ contract, failures go to **the right owner** (assertion failures → code owner;
 broken tests → test owner), and **you approve** before anything leaves the sandbox.
 
 ```
-task → planner (CONTRACT.md + plan) → staff
-     → wave 1: [python_dev#1 · python_dev#2]            (parallel, build to the contract)
+task → planner (CONTRACT.md + plan) → YOU approve / edit / reject the contract  (--yes skips)
+     → staff → wave 1: [python_dev#1 · python_dev#2]    (parallel, build to the contract)
+     → contract_check: the contract's >>> examples run in the sandbox against the code (no model)
      → wave 2: [test_writer#1 · docs_writer#1]          (see the real code)
      → integrate → tests in Docker sandbox → reviewer → decide
           decide: all green → you approve → export (project/ + CONTRACT.md)
@@ -85,16 +86,30 @@ TAALUMA_NET=taalumaos_default docker compose -f docker-compose.yml -f docker-com
 - Add a role: create `skills/sql_dev.md`, add `sql_dev: {enabled: true, max_workers: 2}`
   to `team.yaml`. No code change.
 
+## Approving the contract
+After the planner, the run pauses and shows `CONTRACT.md` and the subtasks:
+`[a]pprove / [e]dit the file / [r]eject`. Edit `output/<run>/CONTRACT.md` in your editor, save, press Enter: it is
+shown again, and your edited file is what every worker, the contract checker and the reviewer get. Reject stops
+before any worker starts. `--yes` skips the question.
+
+The contract's examples are doctests (`>>> add(1, 2)` / `3`). They are run as checks after the code wave and
+are the ground truth when tests and code disagree: a failing example goes to the code owner (even if the tests are
+green, the run is not approved); if the code passes them all, a test that disagrees about a covered function gets
+the feedback first. Read them when you approve: a wrong example makes the team fix the wrong thing.
+
 ## Models
 `team.yaml → models.default: qwen3:8b`, the same model Taaluma and Nuru use,
 so the GPU never swaps models. A coder model (`qwen2.5-coder:7b`) writes
-better code, but on a 10 GB GPU it swaps out Taaluma's model; turn it on per
-role only if you accept that.
+better code, but on a 10 GB GPU it swaps out Taaluma's model; it is an option
+(commented out in `team.yaml`, `models.python_dev` / `models.test_writer`), never the default.
+`num_ctx` is fixed at 8192 in `crew/llm.py` (changing it makes Ollama reload the model). `num_predict`
+(max tokens of one answer) is set per skill in `team.yaml`; python that does not parse (cut off, or the model
+looping) is never written: the worker is asked once more.
 
 ## Without Docker (development of the crew itself)
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                         # 28 tests; Docker sandbox tests run if Docker is up
+python -m pytest -q                         # 43 tests; Docker sandbox tests run if Docker is up
 CREW_LLM=scripted python -m crew.run --task examples/tasks/textstats.md --yes
 ```
 The sandbox still uses Docker. `CREW_SANDBOX=local` runs tests on your
@@ -108,6 +123,7 @@ skills/*.md          one role per file: planner, python_dev, test_writer, docs_w
 crew/graph.py        the graph
 crew/nodes.py        planner, staff, worker, wave2, integrate, tester, reviewer, decide, fix, approval, report
 crew/plan.py         plan limits enforced in code (2-5 subtasks, real ids, no __init__-only, one test subtask per package)
+crew/contract_check.py runs the contract's >>> examples in the sandbox; arbitrates tests vs code
 crew/triage.py       reads pytest output, decides code owner vs test owner
 crew/export.py       everything written to output/<run>/ (project, failed_project, rounds, diff)
 crew/repo.py         --repo: read an existing project safely

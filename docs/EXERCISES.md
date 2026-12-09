@@ -24,3 +24,6 @@
     most 5? Find where that is enforced (`crew/plan.py`).
 14. Make a copy of a small project, run `--repo` on it, and read `changes.diff`.
     Check that your copy is unchanged.
+15. Run the scripted demo without `--yes`, edit `output/<run>/CONTRACT.md` at the prompt (change an example), and
+    watch which side gets the feedback in `rounds/r1/result.md`.
+16. Why is a wrong contract example worse than a wrong test? (`crew/contract_check.py`)

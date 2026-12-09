@@ -65,6 +65,8 @@ def format_state(state: dict, width: int = 110) -> str:
     out.append(f"  files ({len(state.get('files') or {})}):")
     out += [f"    {p:<34}{len(c.splitlines()):>4} lines  {owners.get(p, '(original)' if state.get('base_files') and p in state['base_files'] else '-')}"
             for p, c in sorted((state.get("files") or {}).items())] or ["    -"]
+    if state.get("contract_result"):
+        out.append(f"  contract examples: {state['contract_result'].get('note')}")
     if state.get("test_result"):
         tr = state["test_result"]
         out.append(f"  tests: {tr.get('summary')}  [{tr.get('where', '')}]")

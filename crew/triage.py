@@ -8,7 +8,9 @@ Rules (the order matters):
    - the test imports a name/module that CONTRACT.md defines but the code lacks -> the CODE owner
 2. Assertion failures (assert, pytest.raises not raised) and exceptions raised in
    code -> the CODE owner first.
-3. Stalled: if the last fix round changed nothing, or the same tests still fail, both sides are asked next round.
+3. contract_check.py runs the contract's examples first: failing examples go to the code owner, and when
+   the code passes them all, assertion failures about covered functions go to the TEST owner first.
+4. Stalled: if the last fix round changed nothing, or the same tests still fail, both sides are asked next round.
    The test owner may then change a test, but only if it contradicts CONTRACT.md.
 """
 import re
@@ -32,6 +34,8 @@ class Issue:
     why: str                        # one-line reason for the routing
     code_paths: list[str] = field(default_factory=list)   # code files implicated
     test_paths: list[str] = field(default_factory=list)   # test files involved
+    header: str = ""                # which instruction text the owner gets (default: its kind); see route()
+    code_paths_secondary: list[str] = field(default_factory=list)   # code to ask too if the test owner stalls
 
 
 def is_test_path(path: str) -> bool:
@@ -161,6 +165,13 @@ def route(issues: list[Issue], owners: dict[str, str], team: list[dict], stalled
                     "the behaviour matches CONTRACT.md and the tests. Do not rename anything CONTRACT.md names.",
             "test": "There is an ERROR in YOUR TEST FILE (not an assertion about the code). Fix that error. Do NOT "
                     "change what a test expects unless it contradicts CONTRACT.md.",
+            "contract": "An executable example in CONTRACT.md FAILS on your code. The contract examples are the "
+                        "ground truth: change YOUR CODE so every example gives exactly the expected result. Keep "
+                        "the names and signatures CONTRACT.md lists.",
+            "test_arbitrated": "The CODE passes every executable example in CONTRACT.md, so the code is the ground "
+                               "truth here. These tests disagree with it. If a test contradicts an example in "
+                               "CONTRACT.md or is simply wrong, fix the TEST. If you are sure the test is right, "
+                               "answer NO CHANGES.",
             "test_second": "These tests STILL fail after the developer's fix attempt. Check each failing test "
                            "against CONTRACT.md and for mistakes in the test itself (bad fixture data, wrong "
                            "expectation): if the test contradicts CONTRACT.md or is wrong, fix the test; "
@@ -169,17 +180,21 @@ def route(issues: list[Issue], owners: dict[str, str], team: list[dict], stalled
                            "CONTRACT.md or the failing test, change YOUR CODE; otherwise answer NO CHANGES.",
         }[role]
         block = f"[{issue.title}] {issue.why}\n{issue.text}"
-        fb.setdefault(worker, [header]).append(block)
+        parts = fb.setdefault(worker, [])
+        if header not in parts:          # each kind of instruction once, right before its first failure
+            parts.append(header)
+        parts.append(block)
 
     for i in issues:
         primary = i.kind
-        code_targets = sorted({owners[p] for p in i.code_paths if p in owners}) or code_workers
+        code_paths = i.code_paths or i.code_paths_secondary
+        code_targets = sorted({owners[p] for p in code_paths if p in owners}) or code_workers
         test_targets = sorted({owners[p] for p in i.test_paths if p in owners}) or test_workers
         targets = code_targets if primary == "code" else test_targets
         log.append(f"{i.title}: {primary} owner {targets} ({i.why})")
         for w in targets:
-            add(w, i, primary)
-        if stalled:
+            add(w, i, i.header or primary)
+        if stalled and i.header != "contract":
             other = test_targets if primary == "code" else code_targets
             for w in other:
                 if w not in targets:

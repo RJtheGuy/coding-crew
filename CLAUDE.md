@@ -1,8 +1,8 @@
 # CLAUDE.md – rules for coding agents working on this repo
 
 ## What this is
-A LangGraph coding team: planner (writes CONTRACT.md + 2-5 subtasks) → staff →
-wave 1 code workers (parallel) → wave 2 test/docs workers (see the real code) →
+A LangGraph coding team: planner (writes CONTRACT.md + 2-5 subtasks) → you approve the contract →
+staff → wave 1 code workers (parallel) → contract_check (code runs the contract's examples) → wave 2 test/docs workers (see the real code) →
 Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → human approval.
 
 ## Commands
@@ -30,7 +30,12 @@ Docker-sandboxed tests → reviewer → fix loop (routed by failure type) → hu
 7. Default model stays `qwen3:8b` (shared GPU with Taaluma and Nuru).
 8. CONTRACT.md goes to every worker and the reviewer, and is exported with the project.
    Test writers may change a test only if it contradicts CONTRACT.md or the error is in the test itself.
-9. Fix routing lives in `crew/triage.py`; plan limits (2-5 subtasks, real ids, no `__init__`-only
+9. The contract's `>>>` examples are executable ground truth (`crew/contract_check.py`, code, no model, run in the
+   sandbox). Failing example -> code owner; code passes them all -> a disagreeing test gets the feedback first.
+   Tests green but an example failing is NOT approved. Contract approval (`contract_review`) is skipped only by `--yes`.
+10. `num_ctx` stays 8192 (changing it reloads the model and disturbs Taaluma/Nuru on the shared GPU).
+    `num_predict` per role is in `team.yaml`. A coder model is an option (commented out), never the default.
+11. Fix routing lives in `crew/triage.py`; plan limits (2-5 subtasks, real ids, no `__init__`-only
    subtask, one test subtask per package) are enforced in `crew/plan.py`, not only in the prompt.
 
 ## Adding a role

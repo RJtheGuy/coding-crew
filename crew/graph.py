@@ -22,7 +22,7 @@ from crew.state import CrewState
 from crew.tracing import traced
 
 ROOT = Path(__file__).resolve().parent.parent
-NODE_NAMES = ["planner", "contract_review", "staff", "worker", "wave2", "integrate", "tester", "reviewer", "decide", "fix",
+NODE_NAMES = ["planner", "contract_review", "staff", "worker", "contract_check", "wave2", "integrate", "tester", "reviewer", "decide", "fix",
               "approval", "report"]
 
 
@@ -39,7 +39,7 @@ def build_graph(cfg: dict, off: list[str] = (), provider=None, sandbox=None, che
     g = StateGraph(CrewState)
     retry = RetryPolicy(max_attempts=2)          # a local model sometimes returns bad JSON: try once more
     g.add_node("contract_review", traced("contract_review", n["contract_review"]), destinations=("staff", "report"))
-    for name in ["staff", "wave2", "integrate", "tester", "fix", "approval", "report"]:
+    for name in ["staff", "contract_check", "wave2", "integrate", "tester", "fix", "approval", "report"]:
         g.add_node(name, traced(name, n[name]))
     for name in ["planner", "worker", "reviewer"]:  # the steps that call a model
         g.add_node(name, traced(name, n[name]), retry_policy=retry)
@@ -49,7 +49,8 @@ def build_graph(cfg: dict, off: list[str] = (), provider=None, sandbox=None, che
     g.add_edge("planner", "contract_review")        # you approve the contract + plan; --yes skips
     g.add_conditional_edges("staff", n["fan_out"], ["worker", "tester"])        # wave 1
     g.add_edge("worker", "integrate")
-    g.add_conditional_edges("integrate", n["after_integrate"], ["wave2", "tester"])
+    g.add_conditional_edges("integrate", n["after_integrate"], ["contract_check", "tester"])
+    g.add_conditional_edges("contract_check", n["after_check"], ["wave2", "tester"])   # then wave 2 (tests, docs)
     g.add_conditional_edges("wave2", n["fan_out"], ["worker", "tester"])        # wave 2
     g.add_edge("tester", "reviewer")
     g.add_edge("reviewer", "decide")

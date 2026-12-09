@@ -5,7 +5,9 @@ config:
 ---
 graph TD;
 	__start__([<p>__start__</p>]):::first
+	contract_review(contract_review)
 	staff(staff)
+	contract_check(contract_check)
 	wave2(wave2)
 	integrate(integrate)
 	tester(tester)
@@ -19,14 +21,18 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> planner;
 	approval --> report;
+	contract_check -.-> tester;
+	contract_check -.-> wave2;
+	contract_review -.-> report;
+	contract_review -.-> staff;
 	decide -.-> approval;
 	decide -.-> fix;
 	decide -.-> report;
 	fix -.-> tester;
 	fix -.-> worker;
+	integrate -.-> contract_check;
 	integrate -.-> tester;
-	integrate -.-> wave2;
-	planner --> staff;
+	planner --> contract_review;
 	reviewer --> decide;
 	staff -.-> tester;
 	staff -.-> worker;

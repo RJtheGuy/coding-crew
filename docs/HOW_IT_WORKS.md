@@ -20,6 +20,8 @@ Exact graph: `docs/graph.mmd` (`python -m crew.run --mermaid`).
 ## Who does what
 | Step | Kind | What it does |
 |---|---|---|
+| contract_review | person | `interrupt()`: you approve, edit or reject CONTRACT.md + plan before any worker starts (`--yes` skips) |
+| contract_check | code | Runs the contract's `>>>` examples in the sandbox after the code wave (no model); result is ground truth |
 | planner | model | 1) writes `CONTRACT.md`, 2) splits the task into 2-5 subtasks; `plan.py` repairs the plan in code |
 | staff | code | Workers per skill = min(subtasks, max_workers); skips roles that are OFF; sorts them into waves |
 | worker | model | One per team member, in parallel; gets the contract; returns files; may only write its own |
@@ -42,6 +44,19 @@ Tests and docs written *at the same time* as the code are guesses too (and two
 test writers contradict each other). So `team.yaml` marks `test_writer` and
 `docs_writer` as `wave: 2`: they start after the code workers finish and see the
 real files plus the contract.
+
+## The contract checker (ground truth, no model)
+The planner writes the contract's examples as doctests. After every code wave `contract_check` runs them in the
+sandbox against the real code (output compared as text, then as Python literals). Then:
+
+| Situation | Who gets the feedback |
+|---|---|
+| a contract example fails on the code | the **code owner** (even if all tests are green; such a run is not approved) |
+| the code passes every example, and a test fails an assertion about a function the examples cover | the **test owner** first ("the code is the ground truth here") |
+| tests and code disagree about something no example covers | as before: the code owner first |
+| an example is itself broken (NameError, SyntaxError) or there are no examples | ignored as ground truth; shown in the report |
+
+A wrong example is therefore costly, which is why you approve the contract first.
 
 ## Planner limits (enforced in `crew/plan.py`, not just asked for)
 - 2-5 subtasks (more are merged, same skill first)

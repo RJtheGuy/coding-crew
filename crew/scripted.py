@@ -57,8 +57,15 @@ CONTRACT = """# CONTRACT: textstats
 `python -m textstats.cli FILE` prints `words: N`, `chars: N`, `top: w=c, w=c`; exit code 0.
 
 ## Examples
-- `word_count("hello   world ")` -> `2`
-- `top_words("b a b", 1)` -> `[("b", 2)]`
+```python
+>>> from textstats import word_count, char_count, top_words
+>>> word_count("hello   world ")
+2
+>>> char_count("a b")
+2
+>>> top_words("b a b", 1)
+[('b', 2)]
+```
 """
 
 ANSWERS = {
