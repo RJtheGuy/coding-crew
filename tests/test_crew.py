@@ -158,6 +158,7 @@ def test_gives_up_after_max_rounds(tmp_path):
     # a failed run still leaves everything needed to debug it
     assert (tmp_path / "failed_project" / "textstats" / "core.py").exists()
     assert (tmp_path / "failed_project" / "CONTRACT.md").exists()
+    assert "NOT APPROVED" in (tmp_path / "failed_project" / "README.txt").read_text(encoding="utf-8")
     assert "1 failed" in (tmp_path / "rounds" / "r1" / "pytest_output.txt").read_text(encoding="utf-8")
     assert "failed_project" in (tmp_path / "CREW_REPORT.md").read_text(encoding="utf-8")
 
@@ -211,6 +212,47 @@ def test_sandbox_error_ends_run_without_fix_round(tmp_path):
     assert "fix" not in [t["agent"] for t in s["trace"]]
     assert (tmp_path / "failed_project" / "textstats" / "core.py").exists()
     assert "SANDBOX ERROR" in (tmp_path / "rounds" / "r1" / "pytest_output.txt").read_text(encoding="utf-8")
+
+
+# ---- num_predict / cut-off answers ----------------------------------------------
+def test_num_predict_reaches_the_ollama_client_and_num_ctx_stays_fixed(monkeypatch):
+    from crew.llm import NUM_CTX, get_provider
+    monkeypatch.setenv("CREW_LLM", "ollama")
+    c = cfg()
+    prov = get_provider(c)
+    assert prov.options["python_dev"] == {"num_predict": 4096} and prov.options["test_writer"] == {"num_predict": 4096}
+    assert "planner" not in prov.options and NUM_CTX == 8192
+    a, b = prov._llm("python_dev"), prov._llm("planner")
+    assert a.num_predict == 4096 and b.num_predict is None and a.num_ctx == b.num_ctx == 8192
+    assert a.model == b.model == "qwen3:8b"                      # no coder model by default
+    assert not any(k in (c.get("models") or {}) for k in ("python_dev", "test_writer"))
+
+
+def test_cut_off_python_is_not_written_and_is_asked_again_once():
+    nl = chr(10)
+    cut = nl.join(["### mine.py", "```python", "from csv", "```"])
+    good = nl.join(["### mine.py", "```python", "ok = 1", "```"])
+
+    class Loopy(ScriptedProvider):
+        n = 0
+
+        def text(self, role, system, prompt, meta=None):
+            Loopy.n += 1
+            return cut if Loopy.n == 1 else good      # a cut-off answer first, then a complete one
+
+    class Always(ScriptedProvider):
+        def text(self, role, system, prompt, meta=None):
+            return cut
+    skills = load_skills(ROOT / "skills")
+    job = {"worker": "python_dev#1", "skill": "python_dev", "subtasks": ["a"], "task": "t", "round": 1, "wave": 1,
+           "subtask_details": [{"id": "a", "title": "a", "instructions": "", "files": ["mine.py"]}],
+           "owned": [], "files_now": {}, "feedback": "", "contract": "C"}
+    nodes = make_nodes(cfg(), Loopy(), skills, enabled_workers(skills, cfg()), LocalSandbox(), "")
+    out = nodes["worker"](job)
+    assert out["files"] == {"mine.py": "ok = 1" + nl} and "retried once" in out["note"] and Loopy.n == 2
+    nodes = make_nodes(cfg(), Always(), skills, enabled_workers(skills, cfg()), LocalSandbox(), "")
+    out = nodes["worker"](job)                       # broken twice: nothing is written
+    assert out["files"] == {} and "INVALID PYTHON" in out["note"]
 
 
 # ---- 3. planner limits ---------------------------------------------------------

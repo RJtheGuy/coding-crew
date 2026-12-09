@@ -11,6 +11,7 @@ decide    code    approve -> approval | fix -> the right owners (see triage.py) 
 approval  person  interrupt(): you approve before anything leaves the sandbox
 report    code    writes CREW_REPORT.md; a failed run also writes failed_project/
 """
+import ast
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -44,6 +45,15 @@ Sections, in this order:
 ## CLI              the exact command line, arguments, files written, exit codes
 ## Examples         exactly 2 short examples: input -> output
 Use the exact names and paths the code and the tests must use. No text outside the document."""
+
+FAILED_README = """THIS IS A FAILED RUN: NOT APPROVED.
+
+These files are the last state of a run that did not pass its tests (or ended on a sandbox error).
+They are here only so you can read and debug them. They were never exported with approval and the
+crew never runs them on this machine (generated code runs only in the Docker sandbox).
+See ../rounds/r<N>/ for each round (files, full pytest output, worker prompts and answers) and
+../CREW_REPORT.md for the summary.
+"""
 
 MIN_CONTRACT = 200          # characters; shorter than this is not a contract
 MAX_CONTRACT = 5000         # a small model has a small context: keep the contract short enough to share
@@ -85,6 +95,18 @@ def paths_missing_from_contract(subtasks: list[dict], contract: str) -> list[str
     """Planned files whose full path does not appear in the contract (the plan and the contract disagree)."""
     return [f for s in subtasks for f in s["files"]
             if not re.search(rf"(?<![\w/.-]){re.escape(f)}(?![\w])", contract)]
+
+
+def broken_python(files: dict[str, str]) -> dict[str, str]:
+    """{path: error} for .py files that do not parse (typically cut off or looping output)."""
+    bad = {}
+    for path, content in files.items():
+        if path.endswith(".py"):
+            try:
+                ast.parse(content)
+            except (SyntaxError, ValueError) as e:
+                bad[path] = f"{type(e).__name__}: {getattr(e, 'msg', e)} (line {getattr(e, 'lineno', '?')})"
+    return bad
 
 
 def clean_contract(text: str) -> str:
@@ -220,18 +242,34 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                        "\nFix only what is wrong in YOUR files. If the problem is not in your files, or you "
                        "have nothing to change, answer NO CHANGES.\n")
         system = skill.prompt + "\n\n" + rules + "\n\n" + FORMAT
-        answer = provider.text(job["skill"], system, prompt,
-                               meta={"worker": job["worker"], "subtasks": job["subtasks"], "wave": job["wave"],
-                                     "round": job["round"], "fix": bool(job["feedback"])})
+        meta = {"worker": job["worker"], "subtasks": job["subtasks"], "wave": job["wave"],
+                "round": job["round"], "fix": bool(job["feedback"])}
+        answer = provider.text(job["skill"], system, prompt, meta=meta)
+        files, broken, retried = parse_files(answer), {}, False
+        broken = broken_python(files)
+        if broken or meta.get("truncated"):
+            # cut off, or a repetition loop: ask once more, shorter, instead of writing a broken file
+            why = "; ".join(f"{p}: {e}" for p, e in broken.items()) or "the answer hit the token limit"
+            retried = True
+            retry_prompt = (prompt + f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED ({why}). Answer again with complete, "
+                            "valid files. Be concise: no repeated lines, no unnecessary tests or comments.")
+            if job.get("out_dir"):
+                dump_worker(job["out_dir"], job["round"], job["worker"] + "-rejected", system + "\n\n----\n\n" + prompt, answer)
+            meta = {**meta, "retry": True}
+            answer = provider.text(job["skill"], system, retry_prompt, meta=meta)
+            files = parse_files(answer)
+            broken = broken_python(files)
+        files = {p: c for p, c in files.items() if p not in broken}      # never write a file that does not parse
         if job.get("out_dir"):
             dump_worker(job["out_dir"], job["round"], job["worker"], system + "\n\n----\n\n" + prompt, answer)
-        files = parse_files(answer)
         open_scope = any(not s["files"] for s in job["subtask_details"])   # planner gave no file list
         taken = {p for p, w in (job.get("owners_now") or {}).items() if w != job["worker"]}
         ok = {p: c for p, c in files.items()
               if safe_path(p) and (p in allowed or (open_scope and p not in taken))}
         refused = sorted(set(files) - set(ok))
         note = (f"{job['worker']}: wrote {sorted(ok) or 'nothing'}" + (f", refused {refused}" if refused else "")
+                + (f", INVALID PYTHON dropped {sorted(broken)}" if broken else "")
+                + (", retried once" if retried else "") + (", still truncated" if meta.get("truncated") else "")
                 + f" (prompt {len(system) + len(prompt)} chars)")
         return {"files": ok, "owners": {p: job["worker"] for p in ok},
                 "contributions": [{"worker": job["worker"], "round": job["round"], "path": p} for p in ok],
@@ -395,6 +433,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         if state.get("status") == "failed":      # keep the last state for inspection (not approved, not run here)
             failed_export = out / "failed_project"
             write_tree(failed_export, state.get("files") or {}, state.get("contract", ""))
+            write_file(failed_export, "README.txt", FAILED_README)
             if state.get("repo"):
                 write_file(out, "changes.diff", unified_diff(state.get("base_files") or {}, state.get("files") or {}))
         team = "\n".join(f"| {m['worker']} | wave {m['wave']} | {', '.join(m['subtasks'])} |"

@@ -18,21 +18,30 @@ class Provider:
              meta: dict | None = None) -> BaseModel: ...
 
 
+NUM_CTX = 8192   # DO NOT CHANGE per role or per run: Ollama reloads the model when num_ctx changes,
+#                  which would evict Taaluma's copy on the shared GPU. (num_predict and sampling options
+#                  do not trigger a reload; checked: load time stays ~15 ms.)
+
+
 class OllamaProvider(Provider):
-    def __init__(self, models: dict[str, str], host: str):
-        self.models, self.host, self._cache = models, host, {}
+    def __init__(self, models: dict[str, str], host: str, options: dict[str, dict] | None = None):
+        self.models, self.host, self.options, self._cache = models, host, options or {}, {}
 
     def _llm(self, role: str):
         name = self.models.get(role) or self.models.get("default", "qwen3:8b")
-        if name not in self._cache:
+        extra = self.options.get(role, {})                       # e.g. {"num_predict": 4096}
+        key = (name, tuple(sorted(extra.items())))
+        if key not in self._cache:
             from langchain_ollama import ChatOllama
-            self._cache[name] = ChatOllama(model=name, base_url=self.host, temperature=0.1,
-                                           reasoning=False, num_ctx=8192)
-        return self._cache[name]
+            self._cache[key] = ChatOllama(model=name, base_url=self.host, temperature=0.1,
+                                          reasoning=False, num_ctx=NUM_CTX, **extra)
+        return self._cache[key]
 
     def text(self, role, system, prompt, meta=None):
-        out = self._llm(role).invoke([("system", system), ("human", prompt)]).content
-        return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+        msg = self._llm(role).invoke([("system", system), ("human", prompt)])
+        if meta is not None:      # the worker reads this: an answer cut off by the token limit is not a finished file
+            meta["truncated"] = (getattr(msg, "response_metadata", {}) or {}).get("done_reason") == "length"
+        return re.sub(r"<think>.*?</think>", "", msg.content, flags=re.S).strip()
 
     def json(self, role, schema, system, prompt, meta=None):
         return self._llm(role).with_structured_output(schema).invoke([("system", system), ("human", prompt)])
@@ -44,7 +53,10 @@ def get_provider(cfg: dict) -> Provider:
         from crew.scripted import ScriptedProvider
         return ScriptedProvider()
     models = dict(cfg.get("models", {}))
+    options = {}
     for name, s in (cfg.get("skills") or {}).items():
         if s and s.get("model"):
             models[name] = s["model"]
-    return OllamaProvider(models, os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"))
+        if s and s.get("num_predict"):                  # max tokens of ONE answer for this role
+            options[name] = {"num_predict": int(s["num_predict"])}
+    return OllamaProvider(models, os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"), options)

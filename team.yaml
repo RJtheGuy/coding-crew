@@ -4,7 +4,10 @@
 llm: ollama                 # ollama | scripted (demo/tests, no model)
 models:
   default: qwen3:8b         # shared with Taaluma/Nuru -> no model swapping on the GPU
-  # python_dev: qwen2.5-coder:7b   # a coder model is better, but swaps models on a 10 GB GPU
+  # OPTIONAL coder model (off by default). WARNING: a second model SWAPS models on the shared 10 GB GPU:
+  # Ollama unloads qwen3:8b (Taaluma/Nuru) to load it, and swaps back after. Only enable it if you accept that.
+  # python_dev: qwen2.5-coder:7b
+  # test_writer: qwen2.5-coder:7b
 
 limits:
   max_rounds: 3             # build + up to 2 fix rounds
@@ -13,11 +16,13 @@ limits:
 
 # wave 1 (default) = code workers, run first and in parallel.
 # wave 2 = run after wave 1, when the code exists: they see the real code + CONTRACT.md.
+# num_predict = max tokens of one answer (files are never cut off silently: truncated/invalid Python is refused
+# and asked again once). num_ctx is fixed at 8192 in crew/llm.py on purpose (changing it reloads the model).
 skills:
-  python_dev:    {enabled: true,  max_workers: 3}
-  test_writer:   {enabled: true,  max_workers: 2, wave: 2}
+  python_dev:    {enabled: true,  max_workers: 3, num_predict: 4096}
+  test_writer:   {enabled: true,  max_workers: 2, wave: 2, num_predict: 4096}
   docs_writer:   {enabled: true,  max_workers: 1, wave: 2}
-  data_engineer: {enabled: true,  max_workers: 2}
+  data_engineer: {enabled: true,  max_workers: 2, num_predict: 4096}
   frontend_dev:  {enabled: false, max_workers: 2}
 
 sandbox:
