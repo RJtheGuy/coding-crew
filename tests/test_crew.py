@@ -626,6 +626,9 @@ def test_broken_examples_are_not_ground_truth():
     res = parse_run(out)
     assert res["ok"] is True and res["broken"] and res["failed"] == [] and "ignored" in res["note"]
     assert parse_run("Traceback: boom")["ran"] is False
+    nofile = "CONTRACT_JSON " + '{"tries": 1, "failures": [{"line": 2, "src": "clean(1)", "kind": "exception", "exc": "ValueError", "msg": "Input file does not exist"}]}'
+    res = parse_run(nofile)                       # an example that needs a file it never created is not ground truth
+    assert res["ok"] is True and len(res["broken"]) == 1
 
 
 def test_arbitrate_only_flips_assertions_about_covered_functions():

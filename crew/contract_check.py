@@ -13,7 +13,7 @@ code disagree (see `arbitrate` and `contract_issues`):
 - an example the code fails          -> the CODE contradicts the contract -> code owners get the failure
 - all examples pass, a test disagrees about something an example covers
                                       -> the TEST contradicts the contract -> test owner gets the feedback first
-- an example that is itself broken (NameError, SyntaxError) is reported but never used as ground truth
+- an example that is itself broken (NameError, SyntaxError, a file it never created) is reported but never used as ground truth
 
 Output is compared as text first, then as Python literals ([("b", 2)] equals [('b', 2)]).
 """
@@ -89,7 +89,10 @@ def parse_run(output: str, tries_default: int = 0) -> dict:
     data = json.loads(m.group(1))
     failed, broken = [], []
     for f in data["failures"]:
-        (broken if f.get("exc") in BROKEN_EXAMPLE else failed).append(f)
+        # a missing input file means the example is not self-contained: it cannot be ground truth either
+        missing = f.get("exc") == "FileNotFoundError" or bool(
+            f.get("kind") == "exception" and re.search("no such file|does not exist|not exist|not found", f.get("msg", ""), re.I))
+        (broken if f.get("exc") in BROKEN_EXAMPLE or missing else failed).append(f)
     return {"ran": True, "ok": not failed, "tries": data["tries"], "failed": failed, "broken": broken,
             "note": f"{data['tries'] - len(failed) - len(broken)}/{data['tries']} contract examples pass"
                     + (f", {len(broken)} broken example(s) ignored" if broken else "")}

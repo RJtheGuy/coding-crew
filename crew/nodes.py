@@ -49,7 +49,9 @@ Sections, in this order:
 ## Examples         exactly 2 examples as DOCTESTS in a ```python block: `>>>` lines that import from the package
                     by name and call the public API, each followed by the exact expected output. They are run
                     as executable checks against the code, so they must be correct and use only names from
-                    "Public API". Example:
+                    "Public API". Each example must be SELF-CONTAINED: if a function reads a file, the example
+                    first creates it (tempfile / pathlib in `>>>` lines); never use files, variables or objects that
+                    are not created in the example itself. Example:
                     >>> from pkg.mod import add
                     >>> add(1, 2)
                     3
