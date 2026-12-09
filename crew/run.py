@@ -78,6 +78,27 @@ def format_state(state: dict, width: int = 110) -> str:
     return "\n".join(out)
 
 
+def ask_contract(q: dict) -> str:
+    """Show CONTRACT.md + the plan; you approve, edit the file, or reject. Returns 'approve' or 'reject'."""
+    while True:
+        text = Path(q["path"]).read_text(encoding="utf-8")
+        print("\n" + "=" * 78 + f"\nCONTRACT.md  ({q['path']})\n" + "=" * 78 + "\n" + text.rstrip())
+        print("\nSubtasks:")
+        for s in q["subtasks"]:
+            print(f"  {s['id']:<18}{s['skill']:<14}{', '.join(s['files'])}")
+        try:
+            a = input("\n  ? [a]pprove / [e]dit the file / [r]eject: ").strip().lower()
+            if a.startswith("e"):
+                input(f"  Edit and save {q['path']}, then press Enter: ")
+                continue                                 # show the edited version and ask again
+        except EOFError:
+            return "reject"
+        if a.startswith("a"):
+            return "approve"
+        if a.startswith("r"):
+            return "reject"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="A LangGraph coding team")
     ap.add_argument("--task", help="a .md file or the task text")
@@ -140,7 +161,10 @@ def main(argv=None):
             if args.show_state:
                 print("\n" + format_state(snap.values))
             q = snap.interrupts[0].value
-            answer = input(f"\n  ? {q['question']} {q['options']}: ").strip() or "no"
+            if q.get("kind") == "contract":
+                answer = ask_contract(q)
+            else:
+                answer = input(f"\n  ? {q['question']} {q['options']}: ").strip() or "no"
             inputs = Command(resume=answer)
         elif snap.next:                          # --pause-before: stopped before a node
             print(f"\n  paused before: {', '.join(sorted(set(snap.next)))}  (output so far: {out_dir})")

@@ -134,8 +134,8 @@ def test_waves_contract_and_debug_output(tmp_path):
     assert wave2 and all("def word_count" in p["prompt"] and "def char_count" in p["prompt"] for p in wave2)
     wave1 = [p for p in seen if p["role"] == "python_dev" and not p["meta"]["fix"]]
     assert wave1 and all("def word_count" not in p["prompt"] for p in wave1)
-    assert [t["agent"] for t in s["trace"]][:8] == ["planner", "staff", "worker", "worker", "integrate", "wave2",
-                                                     "worker", "worker"]
+    assert [t["agent"] for t in s["trace"]][:9] == ["planner", "contract_review", "staff", "worker", "worker",
+                                                     "integrate", "wave2", "worker", "worker"]
     # 5. debugging output for every round
     r1, r2 = tmp_path / "rounds" / "r1", tmp_path / "rounds" / "r2"
     assert "1 failed" in (r1 / "pytest_output.txt").read_text(encoding="utf-8")
@@ -165,11 +165,61 @@ def test_gives_up_after_max_rounds(tmp_path):
 
 def test_approval_interrupt_and_reject(tmp_path):
     app, config = run_team(tmp_path, auto=False)
-    assert app.get_state(config).interrupts
+    assert app.get_state(config).interrupts[0].value["kind"] == "contract"     # first question: the contract
+    app.invoke(Command(resume="approve"), config)
+    assert app.get_state(config).interrupts[0].value["kind"] == "export"       # second: the export
     app.invoke(Command(resume="no"), config)
     s = app.get_state(config).values
     assert s["status"] == "rejected" and not (tmp_path / "project").exists()
     assert not (tmp_path / "failed_project").exists()          # a "no" from the person exports nothing
+
+
+def workers_started(app, config):
+    return [t for t in app.get_state(config).values.get("trace", []) if t["agent"] == "worker"]
+
+
+def test_contract_review_shows_contract_and_plan_and_keeps_your_edit(tmp_path):
+    prov = ScriptedProvider()
+    app, config = run_team(tmp_path, auto=False, provider=prov)
+    q = app.get_state(config).interrupts[0].value
+    assert "word_count" in q["contract"] and [s["id"] for s in q["subtasks"]][:1] == ["core"]
+    assert workers_started(app, config) == []                  # nothing runs before you approve
+    path = tmp_path / "CONTRACT.md"
+    assert path.exists() and q["path"] == str(path)
+    path.write_text(path.read_text(encoding="utf-8") + chr(10) + "- EDITED-BY-HUMAN: keep it simple" + chr(10), encoding="utf-8")
+    app.invoke(Command(resume="approve"), config)
+    s = app.get_state(config).values
+    assert "EDITED-BY-HUMAN" in s["contract"]                  # the edited file is what the team gets
+    seen = [p for p in prov.prompts if p["role"] in ("python_dev", "test_writer", "reviewer")]
+    assert seen and all("EDITED-BY-HUMAN" in p["prompt"] for p in seen)
+    assert "contract approved (edited by you)" in [t["note"] for t in s["trace"] if t["agent"] == "contract_review"]
+
+
+def test_contract_review_reject_stops_before_any_worker(tmp_path):
+    app, config = run_team(tmp_path, auto=False)
+    app.invoke(Command(resume="reject"), config)
+    s = app.get_state(config).values
+    assert s["status"] == "rejected" and workers_started(app, config) == []
+    assert (tmp_path / "CREW_REPORT.md").exists() and not (tmp_path / "project").exists()
+
+
+def test_yes_skips_the_contract_question(tmp_path):
+    app, config = run_team(tmp_path, auto=True)
+    s = app.get_state(config).values
+    assert s["status"] == "approved" and not app.get_state(config).interrupts
+    assert "contract auto-approved (--yes)" in [t["note"] for t in s["trace"]]
+
+
+def test_cli_contract_prompt_approve_edit_reject(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CREW_LLM", "scripted")
+    if docker_image() is None:
+        monkeypatch.setenv("CREW_SANDBOX", "local")
+    # edit once (then it is shown again), then reject
+    answers = iter(["e", "", "r"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    crew_run.main(["--task", "textstats", "--out", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert out.count("CONTRACT.md  (") == 2 and "Subtasks:" in out and "Status: rejected" in out
 
 
 # ---- the Docker sandbox itself -----------------------------------------------
@@ -494,7 +544,7 @@ def test_cli_pause_and_show_state(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CREW_SANDBOX", "local")
     answers = iter(["", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
-    crew_run.main(["--task", "textstats", "--pause-before", "tester", "--show-state", "--out", str(tmp_path)])
+    crew_run.main(["--task", "textstats", "--yes", "--pause-before", "tester", "--show-state", "--out", str(tmp_path)])
     out = capsys.readouterr().out
     assert out.count("paused before: tester") == 2 and "stopped; nothing was exported" in out
     assert "textstats/core.py" in out and "python_dev#1" in out and "contract:" in out

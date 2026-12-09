@@ -1,6 +1,7 @@
 """The team's steps. Each function is one node of the graph (see graph.py).
 
 planner   model   writes CONTRACT.md first, then splits the task into 2-5 subtasks (checked in code)
+contract_review person  interrupt(): you approve / edit / reject CONTRACT.md + plan before any worker starts (--yes skips)
 staff     code    builds the team: 1..N workers per skill, by workload and limits; sorts them into waves
 worker    model   one per team member, in PARALLEL (Send); writes only its files
 wave2     code    starts wave 2 (test + docs workers) after the code is merged, so they see the real code
@@ -166,6 +167,25 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                 "note": f"contract {len(contract)} chars{' (WEAK)' if weak else ''}; {len(subtasks)} subtasks: "
                         + ", ".join(f"{s['id']}({s['skill']})" for s in subtasks)
                         + (f"; fixed: {'; '.join(notes)}" if notes else "")}
+
+    # ---------------------------------------------------- contract review --
+    def contract_review(state) -> Command:
+        """You approve, edit (the file on disk) or reject the contract + plan before any worker starts."""
+        if state.get("auto_approve"):
+            return Command(goto="staff", update={"note": "contract auto-approved (--yes)"})
+        path = Path(state["out_dir"]) / "CONTRACT.md"
+        if not path.exists():           # write the draft once: a resume re-runs this node and must keep your edits
+            write_file(path.parent, "CONTRACT.md", state["contract"] + "\n")
+        answer = interrupt({"kind": "contract", "path": str(path), "contract": path.read_text(encoding="utf-8"),
+                            "subtasks": state["subtasks"], "options": ["approve", "reject"],
+                            "question": "Approve CONTRACT.md and the plan? (edit the file first if you want changes)"})
+        if str(answer).strip().lower().startswith("r"):
+            return Command(goto="report", update={"status": "rejected",
+                                                  "note": "contract rejected: no worker started"})
+        edited = path.read_text(encoding="utf-8").strip()
+        changed = edited != state["contract"].strip()
+        return Command(goto="staff", update={"contract": edited,
+                                             "note": "contract approved" + (" (edited by you)" if changed else "")})
 
     # -------------------------------------------------------------- staff --
     def staff(state):
@@ -414,7 +434,7 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         if state.get("auto_approve"):
             answer = "yes"
         else:
-            answer = interrupt({"question": f"Export {n} files? Tests: {state['test_result']['summary']}",
+            answer = interrupt({"kind": "export", "question": f"Export {n} files? Tests: {state['test_result']['summary']}",
                                 "options": ["yes", "no"]})
         if str(answer).strip().lower().startswith("y"):
             dest = Path(state["out_dir"]) / "project"
@@ -459,6 +479,6 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
         return {"report_path": str(path), "failed_export": str(failed_export) if failed_export else None,
                 "note": f"wrote {path.name}" + (f" and {failed_export.name}/" if failed_export else "")}
 
-    return dict(planner=planner, staff=staff, fan_out=fan_out, after_integrate=after_integrate, wave2=wave2,
+    return dict(planner=planner, contract_review=contract_review, staff=staff, fan_out=fan_out, after_integrate=after_integrate, wave2=wave2,
                 worker=worker, integrate=integrate, tester=tester, reviewer=reviewer, decide=decide,
                 fix=fix, approval=approval, report=report)

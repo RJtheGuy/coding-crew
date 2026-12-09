@@ -1,6 +1,6 @@
 """The coding team as a LangGraph graph.
 
-    START -> planner -> staff --Send x N--> worker -> integrate -> tester -> reviewer -> decide
+    START -> planner -> contract_review -> staff --Send x N--> worker -> integrate -> tester -> reviewer -> decide
              (contract                       ^  (wave 1: code)  |  (wave 1 done: test + docs workers follow)
               + plan)                        |                  '--> wave2 --Send x M--> worker (wave 2) -> integrate
                                              |
@@ -22,7 +22,7 @@ from crew.state import CrewState
 from crew.tracing import traced
 
 ROOT = Path(__file__).resolve().parent.parent
-NODE_NAMES = ["planner", "staff", "worker", "wave2", "integrate", "tester", "reviewer", "decide", "fix",
+NODE_NAMES = ["planner", "contract_review", "staff", "worker", "wave2", "integrate", "tester", "reviewer", "decide", "fix",
               "approval", "report"]
 
 
@@ -38,6 +38,7 @@ def build_graph(cfg: dict, off: list[str] = (), provider=None, sandbox=None, che
 
     g = StateGraph(CrewState)
     retry = RetryPolicy(max_attempts=2)          # a local model sometimes returns bad JSON: try once more
+    g.add_node("contract_review", traced("contract_review", n["contract_review"]), destinations=("staff", "report"))
     for name in ["staff", "wave2", "integrate", "tester", "fix", "approval", "report"]:
         g.add_node(name, traced(name, n[name]))
     for name in ["planner", "worker", "reviewer"]:  # the steps that call a model
@@ -45,7 +46,7 @@ def build_graph(cfg: dict, off: list[str] = (), provider=None, sandbox=None, che
     g.add_node("decide", traced("decide", n["decide"]), destinations=("approval", "fix", "report"))
 
     g.add_edge(START, "planner")
-    g.add_edge("planner", "staff")
+    g.add_edge("planner", "contract_review")        # you approve the contract + plan; --yes skips
     g.add_conditional_edges("staff", n["fan_out"], ["worker", "tester"])        # wave 1
     g.add_edge("worker", "integrate")
     g.add_conditional_edges("integrate", n["after_integrate"], ["wave2", "tester"])
