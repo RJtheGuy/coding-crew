@@ -1,0 +1,7 @@
+langgraph>=1.0
+langchain-core>=1.0
+langchain-ollama>=1.0
+pydantic>=2
+pyyaml
+docker>=7          # talks to Docker to run the sandbox containers
+pytest>=8

@@ -1,0 +1,28 @@
+# Build once:   docker compose build && docker compose build sandbox
+# Check:        docker compose run --rm crew --check
+# Run:          docker compose run --rm crew --task examples/tasks/textstats.md
+services:
+  crew:
+    build: .
+    image: coding-crew:latest
+    environment:
+      CREW_LLM: ${CREW_LLM:-ollama}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # lets the crew start sandbox containers
+      - ./output:/app/output                        # results appear here on your PC
+      - ./examples:/app/examples
+      - ./skills:/app/skills                        # edit roles without rebuilding
+      - ./team.yaml:/app/team.yaml
+      - ./TEAM_RULES.md:/app/TEAM_RULES.md
+    stdin_open: true                                # for the approval question
+    tty: true
+
+  sandbox:                                          # built only, never started by compose
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    image: crew-sandbox:latest
+    profiles: ["build-only"]

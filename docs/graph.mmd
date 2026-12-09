@@ -1,0 +1,40 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	staff(staff)
+	wave2(wave2)
+	integrate(integrate)
+	tester(tester)
+	fix(fix)
+	approval(approval)
+	report(report)
+	planner(planner)
+	worker(worker)
+	reviewer(reviewer)
+	decide(decide)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> planner;
+	approval --> report;
+	decide -.-> approval;
+	decide -.-> fix;
+	decide -.-> report;
+	fix -.-> tester;
+	fix -.-> worker;
+	integrate -.-> tester;
+	integrate -.-> wave2;
+	planner --> staff;
+	reviewer --> decide;
+	staff -.-> tester;
+	staff -.-> worker;
+	tester --> reviewer;
+	wave2 -.-> tester;
+	wave2 -.-> worker;
+	worker --> integrate;
+	report --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

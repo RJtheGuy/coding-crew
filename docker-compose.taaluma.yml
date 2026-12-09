@@ -1,0 +1,15 @@
+# Use this if the crew cannot reach Ollama through host.docker.internal
+# (your Ollama container publishes only on 127.0.0.1). It joins the crew to
+# Taaluma's Docker network and talks to the Ollama container directly.
+#
+#   docker network ls                      # find the network, e.g. taalumaos_default
+#   TAALUMA_NET=taalumaos_default docker compose -f docker-compose.yml -f docker-compose.taaluma.yml run --rm crew --check
+services:
+  crew:
+    environment:
+      OLLAMA_HOST: http://taaluma_ollama:11434
+    networks: [taaluma]
+networks:
+  taaluma:
+    name: ${TAALUMA_NET:-taalumaos_default}
+    external: true

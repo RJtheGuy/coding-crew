@@ -1,0 +1,29 @@
+# The team: which skills are ON, how many workers each may get, limits, sandbox.
+# A skill = a file in skills/. Turn one off here, or per run: --off docs_writer
+
+llm: ollama                 # ollama | scripted (demo/tests, no model)
+models:
+  default: qwen3:8b         # shared with Taaluma/Nuru -> no model swapping on the GPU
+  # python_dev: qwen2.5-coder:7b   # a coder model is better, but swaps models on a 10 GB GPU
+
+limits:
+  max_rounds: 3             # build + up to 2 fix rounds
+  max_parallel: 2           # workers running at the same time (Ollama serves one model at a time)
+  max_workers_per_skill: 2
+
+# wave 1 (default) = code workers, run first and in parallel.
+# wave 2 = run after wave 1, when the code exists: they see the real code + CONTRACT.md.
+skills:
+  python_dev:    {enabled: true,  max_workers: 3}
+  test_writer:   {enabled: true,  max_workers: 2, wave: 2}
+  docs_writer:   {enabled: true,  max_workers: 1, wave: 2}
+  data_engineer: {enabled: true,  max_workers: 2}
+  frontend_dev:  {enabled: false, max_workers: 2}
+
+sandbox:
+  mode: docker              # always docker; "local" only for this repo's own tests
+  image: crew-sandbox:latest
+  timeout_s: 120
+  memory: 512m
+  cpus: 1.0
+  test_cmd: [python, -m, pytest, -q, -p, no:cacheprovider]
