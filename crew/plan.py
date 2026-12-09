@@ -11,6 +11,7 @@ import re
 from pathlib import PurePosixPath
 
 from crew.files import safe_path
+from crew.triage import is_test_path
 
 MAX_SUBTASKS = 5
 TEST_SKILL = "test_writer"
@@ -117,3 +118,48 @@ def normalize_plan(raw: list[dict], max_subtasks: int = MAX_SUBTASKS) -> tuple[l
 
 def _group_of(s: dict) -> str:
     return _group(s["files"][0]) if s["files"] else "."
+
+
+LAYOUT_LINE = re.compile(r"^\s*[-*]\s+`([\w./-]+\.\w+)`")
+
+
+def contract_files(contract: str) -> list[str]:
+    """File paths listed in the contract's '## Package layout' section (lines like: - `pkg/core.py`: ...)."""
+    out, inside = [], False
+    for line in contract.splitlines():
+        if line.startswith("## "):
+            inside = line.strip().lower().startswith("## package layout")
+        elif inside:
+            m = LAYOUT_LINE.match(line)
+            if m and safe_path(m.group(1)) and m.group(1) not in out:
+                out.append(m.group(1))
+    return out
+
+
+def cover_contract_files(subtasks: list[dict], contract: str) -> tuple[list[dict], list[str]]:
+    """Every file of the contract's Package layout must belong to some subtask, or nobody writes it (a package
+    without its __init__.py cannot be imported). An uncovered file goes to the subtask that fits it:
+    tests -> the test subtask, *.md -> the docs subtask, anything else -> a code subtask in the same folder."""
+    owned = {f for s in subtasks for f in s["files"]}
+    notes = []
+    for path in contract_files(contract):
+        if path in owned:
+            continue
+        folder = str(PurePosixPath(path).parent)
+        if is_test_path(path):
+            hosts = [s for s in subtasks if s["skill"] == TEST_SKILL]
+        elif path.endswith(".md"):
+            hosts = [s for s in subtasks if s["skill"] == "docs_writer"]
+        else:
+            hosts = [s for s in subtasks if s["skill"] not in (TEST_SKILL, "docs_writer")]
+        same_folder = [s for s in hosts if any(str(PurePosixPath(f).parent) == folder for f in s["files"])]
+        host = (same_folder or hosts or [None])[0]
+        if host is None:
+            notes.append(f"contract file {path} has no subtask that fits it")
+            continue
+        host["files"].append(path)
+        host["instructions"] = (host["instructions"].rstrip() + f"\nAlso create `{path}` exactly as CONTRACT.md's "
+                                "Package layout describes.").strip()
+        owned.add(path)
+        notes.append(f"added contract file {path} to subtask {host['id']!r}")
+    return subtasks, notes

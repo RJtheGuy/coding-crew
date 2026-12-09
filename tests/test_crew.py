@@ -857,3 +857,44 @@ def test_without_model_token_counts_they_are_estimated_and_flagged(tmp_path, cap
     calls = bench.read_rows(tmp_path / "calls.csv")
     assert calls and all(c["tokens_estimated"] == "True" for c in calls) and int(calls[0]["prompt_tokens"]) > 0
     assert "estimated as chars/4" in capsys.readouterr().out
+
+
+# ---- every file of the contract has an owner (the missing __init__.py bug) ---------------
+def test_contract_files_are_read_from_the_package_layout():
+    from crew.plan import contract_files
+    text = (ROOT / "examples" / "contracts" / "csv_cleaner.md").read_text(encoding="utf-8")
+    assert contract_files(text) == ["csvclean/__init__.py", "csvclean/core.py", "csvclean/cli.py",
+                                    "tests/test_core.py", "tests/test_cli.py", "README.md"]
+    assert contract_files("## Public API" + chr(10) + "- `x/y.py`: not layout") == []
+
+
+def test_uncovered_contract_files_get_an_owner():
+    from crew.plan import cover_contract_files
+    contract = (ROOT / "examples" / "contracts" / "textstats.md").read_text(encoding="utf-8")
+    plan = [sub("core", "python_dev", ["textstats/core.py"]), sub("cli", "python_dev", ["textstats/cli.py"]),
+            sub("tests", "test_writer", ["tests/test_core.py"]), sub("docs", "docs_writer", [])]
+    subs, notes = cover_contract_files(plan, contract)
+    owner = {f: s["id"] for s in subs for f in s["files"]}
+    assert owner["textstats/__init__.py"] == "core"            # same folder, a code subtask
+    assert owner["tests/test_cli.py"] == "tests" and owner["README.md"] == "docs"
+    assert "textstats/__init__.py" in next(s for s in subs if s["id"] == "core")["instructions"]
+    assert len(notes) == 3
+    again, notes2 = cover_contract_files(subs, contract)        # idempotent
+    assert notes2 == []
+
+
+def test_planner_adds_the_init_file_the_model_left_out():
+    class NoInit(ScriptedProvider):
+        def json(self, role, schema, system, prompt, meta=None):
+            if schema is PlanOut:
+                return PlanOut.model_validate({"subtasks": [
+                    sub("core", "python_dev", ["textstats/core.py"]), sub("cli", "python_dev", ["textstats/cli.py"]),
+                    sub("tests", "test_writer", ["tests/test_core.py", "tests/test_cli.py"]),
+                    sub("docs", "docs_writer", ["README.md"])]})
+            return super().json(role, schema, system, prompt, meta)
+    given = (ROOT / "examples" / "contracts" / "textstats.md").read_text(encoding="utf-8")
+    skills = load_skills(ROOT / "skills")
+    nodes = make_nodes(cfg(), NoInit(), skills, enabled_workers(skills, cfg()), LocalSandbox(), "")
+    out = nodes["planner"]({"task": "textstats", "contract": given})
+    assert "textstats/__init__.py" in [f for s in out["subtasks"] for f in s["files"]]
+    assert "added contract file textstats/__init__.py" in out["note"]

@@ -25,7 +25,7 @@ from crew.contract_check import arbitrate, contract_issues, run_checks
 from crew.export import (dump_round_files, dump_worker, round_dir, unified_diff, with_pytest_ini, write_file,
                          write_tree)
 from crew.files import parse_files, safe_path, snapshot
-from crew.plan import MAX_SUBTASKS, normalize_plan
+from crew.plan import MAX_SUBTASKS, cover_contract_files, normalize_plan
 from crew.repo import tree_summary
 from crew.skills import max_workers, skill_wave
 from crew.tracing import format_trace
@@ -188,6 +188,8 @@ def make_nodes(cfg: dict, provider, skills: dict, workers: dict, sandbox, rules:
                     + (f"It had {len(subtasks)} subtask(s); make 2-{MAX_SUBTASKS}." if len(subtasks) < 2 else ""))
         if missing:
             notes.append(f"files not in the contract: {missing}")
+        subtasks, covered = cover_contract_files(subtasks, contract)      # the other direction: contract -> plan
+        notes += covered
         return {"contract": contract, "subtasks": subtasks, "round": 1, "status": "building",
                 "note": f"contract {len(contract)} chars{' (given, human-approved)' if given else ''}{' (WEAK)' if weak else ''}; "
                         f"{len(subtasks)} subtasks: "
